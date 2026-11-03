@@ -4,22 +4,26 @@ run_sim.py - run SystemVerilog testbenches with the Vivado simulator (xsim)
 in batch mode and print PASS or FAIL for each one.
 
 Usage (from the repo root, with the venv active):
-    python tb/run_sim.py                       # run every test listed in TESTS
-    python tb/run_sim.py skid_buffer           # run one test
-    python tb/run_sim.py skid_buffer --seed 7  # another random seed for $urandom
-    python tb/run_sim.py skid_buffer --gui     # open the xsim GUI (waveforms), no verdict
+    python tb/run_sim.py                          # run every test listed in TESTS
+    python tb/run_sim.py skid_buffer              # run one test
+    python tb/run_sim.py skid_buffer --seed 7     # another seed ($urandom and Python stimulus)
+    python tb/run_sim.py skid_buffer --n 100 --pv 0.3 --pr 0.7   # T3 size and p_valid/p_ready
+    python tb/run_sim.py skid_buffer --gui        # open the xsim GUI (waveforms), no verdict
 
 For each test, inside build/<test>/ (never committed):
-    1. compile    xvlog -sv <sources>
-    2. elaborate  xelab <top> -debug typical -s <top>_snap
-    3. simulate   xsim <top>_snap -R -sv_seed <seed>      (run to $finish, then quit)
-    4. verdict    FAIL on a non-zero exit code or any line starting with ERROR/FATAL;
-                  PASS only if the testbench printed "TEST PASSED".
+    0. golden gen  python <golden> gen  (stimulus files + expected output)  [if the test has one]
+    1. compile     xvlog -sv <sources>
+    2. elaborate   xelab <top> -debug typical -s <top>_snap
+    3. simulate    xsim <top>_snap -R -sv_seed <seed> [-f xsim_plusargs.txt]
+    4. golden check python <golden> check (bit-exact compare)              [if the test has one]
+    Verdict: FAIL on a non-zero exit code or an ERROR/FATAL line in any step;
+    PASS only if the testbench printed "TEST PASSED" and the golden check passed.
 Exit code: 0 if every test passed, 1 otherwise.
 """
 import argparse
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,12 +32,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 ENV = dict(os.environ)   # environment for the tools; XILINX_VIVADO is added in main()
 
-# Test name -> top module and source files (relative to the repo root, in compile order).
-# Add one entry per IP, e.g. "gray": {"top": "tb_gray", "srcs": [...]}.
+# Test name -> top module, source files (repo-relative, in compile order) and golden script.
+# Add one entry per IP, e.g. "gray": {"top": "tb_gray", "srcs": [...], "golden": "golden/gray_golden.py"}.
 TESTS = {
     "skid_buffer": {
         "top": "tb_skid_buffer",
         "srcs": ["rtl/skid_buffer.sv", "tb/tb_skid_buffer.sv"],
+        "golden": "golden/skid_buffer_golden.py",
     },
 }
 
@@ -44,6 +49,11 @@ VIVADO_BIN_GLOBS = [
     r"C:\Xilinx\2025.1\*\*\bin",
     r"C:\Xilinx\Vivado\2025.1\bin",
 ]
+
+# Lines that mean failure: "ERROR: ..." (Vivado tools, testbench), "Error: ..."/"Fatal: ..." (xsim)
+BAD_LINE = re.compile(r"\s*(?:ERROR|FATAL|Error:|Fatal:)")
+# Testbench lines echoed to the console
+ECHO_LINE = re.compile(r"\s*(?:\[T|Summary:|TEST |N_BEATS|\$finish)")
 
 
 def tool_file(name):
@@ -85,28 +95,50 @@ def run_step(label, cmd, cwd):
     result = subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True, errors="replace")
     output = result.stdout + result.stderr
     (cwd / f"{label}.out").write_text(output, encoding="utf-8")
-    bad = [ln for ln in output.splitlines() if ln.lstrip().startswith(("ERROR", "FATAL"))]
+    lines = output.splitlines()
+    bad = [ln for ln in lines if BAD_LINE.match(ln)]
     ok = result.returncode == 0 and not bad
     if not ok:
         print(f"  [{label}] failed (exit code {result.returncode}, {len(bad)} ERROR/FATAL line(s)). Lines to look at:")
-        for ln in (bad or output.splitlines()[-15:])[:20]:
+        if bad:
+            show = bad[:20]
+        elif len(lines) > 15:                 # no ERROR line: the cause is usually at the top
+            show = lines[:5] + ["..."] + lines[-10:]
+        else:
+            show = lines
+        for ln in show:
             print(f"      {ln}")
         print(f"  full output: {cwd / (label + '.out')}")
     return ok, output
 
 
-def run_test(name, cfg, tools, seed, gui):
-    print(f"=== {name} (top {cfg['top']}, seed {seed}) ===")
+def run_test(name, cfg, tools, args):
+    print(f"=== {name} (top {cfg['top']}, seed {args.seed}) ===")
     build = REPO / "build" / name
     if build.exists():
-        shutil.rmtree(build)              # start clean so no stale compiled unit is reused
+        shutil.rmtree(build)              # start clean so no stale file is reused
     build.mkdir(parents=True)
 
     srcs = [REPO / s for s in cfg["srcs"]]
-    missing = [str(s) for s in srcs if not s.exists()]
+    golden = REPO / cfg["golden"] if cfg.get("golden") else None
+    missing = [str(s) for s in srcs + ([golden] if golden else []) if not s.exists()]
     if missing:
-        print(f"  missing source file(s): {', '.join(missing)}")
+        print(f"  missing file(s): {', '.join(missing)}")
         return False
+
+    plusargs = []
+    if golden:                            # stimulus + expected output, before the simulation
+        ok, out = run_step("golden_gen", [sys.executable, golden, "gen", "--dir", build, "--n", args.n,
+                                          "--seed", args.seed, "--pv", args.pv, "--pr", args.pr], build)
+        if not ok:
+            return False
+        print(f"      {out.strip()}")
+        # Plusargs go in an options file (xsim -f): on Windows, xsim.bat splits command-line
+        # arguments at '=' (a batch delimiter), so "-testplusarg N_BEATS=12" would arrive broken.
+        opts = f"-testplusarg STIM_FILES -testplusarg N_BEATS={args.n}"
+        (build / "xsim_plusargs.txt").write_bytes((opts + "\n").encode("ascii"))
+        print(f"      xsim_plusargs.txt: {opts}")
+        plusargs = ["-f", "xsim_plusargs.txt"]
 
     snap = cfg["top"] + "_snap"
     ok, _ = run_step("compile", [tools["xvlog"], "-sv", *srcs], build)
@@ -115,22 +147,34 @@ def run_test(name, cfg, tools, seed, gui):
     if not ok:
         return False
 
-    if gui:
-        print("  [simulate] opening the xsim GUI; close it when done")
-        subprocess.run([str(tools["xsim"]), snap, "-gui", "-sv_seed", str(seed)], cwd=build, env=ENV)
+    if args.gui:
+        print("  [simulate] opening the xsim GUI: click Run All (or type 'run all' in the Tcl Console);")
+        print("             close it when done (no verdict in GUI mode)")
+        subprocess.run([str(tools["xsim"]), snap, "-gui", "-sv_seed", str(args.seed), *plusargs],
+                       cwd=build, env=ENV)
         return None
 
-    ok, output = run_step("simulate", [tools["xsim"], snap, "-R", "-sv_seed", str(seed)], build)
-    for ln in output.splitlines():          # echo the testbench's own verdict lines
-        if "TEST " in ln or "$finish" in ln:
+    ok, output = run_step("simulate", [tools["xsim"], snap, "-R", "-sv_seed", args.seed, *plusargs], build)
+    for ln in output.splitlines():        # echo the testbench's own result lines
+        if ECHO_LINE.match(ln):
             print(f"      {ln.strip()}")
-    return ok and "TEST PASSED" in output and "TEST FAILED" not in output
+    passed = ok and "TEST PASSED" in output and "TEST FAILED" not in output
+
+    if golden:                            # bit-exact compare of the simulation output
+        gok, gout = run_step("golden_check", [sys.executable, golden, "check", "--dir", build], build)
+        if gok:                           # on failure run_step has already printed the lines
+            print(f"      {gout.strip()}")
+        passed = passed and gok
+    return passed
 
 
 def main():
     ap = argparse.ArgumentParser(description="Run testbenches with xsim and print PASS/FAIL.")
     ap.add_argument("tests", nargs="*", help=f"tests to run (default: all): {', '.join(TESTS)}")
-    ap.add_argument("--seed", type=int, default=1, help="seed for $urandom (xsim -sv_seed), default 1")
+    ap.add_argument("--seed", type=int, default=1, help="seed for $urandom (xsim -sv_seed) and the golden stimulus")
+    ap.add_argument("--n", type=int, default=12, help="beats per test (+N_BEATS), default 12")
+    ap.add_argument("--pv", type=float, default=0.5, help="p_valid for the random test, default 0.5 (placeholder)")
+    ap.add_argument("--pr", type=float, default=0.5, help="p_ready for the random test, default 0.5 (placeholder)")
     ap.add_argument("--gui", action="store_true", help="open the xsim GUI instead of running in batch")
     ap.add_argument("--vivado-bin", help="folder that contains xvlog/xelab/xsim")
     args = ap.parse_args()
@@ -148,7 +192,7 @@ def main():
     ENV.setdefault("XILINX_VIVADO", str(bin_dir.parent))
     print(f"Vivado tools: {bin_dir}")
 
-    results = {n: run_test(n, TESTS[n], tools, args.seed, args.gui) for n in names}
+    results = {n: run_test(n, TESTS[n], tools, args) for n in names}
     if args.gui:
         return 0
 
