@@ -10,3 +10,4 @@ __pycache__/
 *.hw/
 *.gen/
 *.ip_user_files/
+build/
