@@ -1,8 +1,11 @@
+`timescale 1ns/1ps
+
 module gray_core #(
-    // Standard BT.601 default
-    parameter int unsigned COEF_R = 19595, // red coefficient
-    parameter int unsigned COEF_G = 38470, // green coefficient
-    parameter int unsigned COEF_B = 7471  // blue coefficient
+    // Standard BT.709 default (HD video)
+    // BT.601: 19595 / 38470 / 7471
+    parameter int unsigned COEF_R = 13933, // red coefficient
+    parameter int unsigned COEF_G = 46871, // green coefficient
+    parameter int unsigned COEF_B = 4732   // blue coefficient
   ) (
     input logic aclk,
     input logic aresetn,
@@ -112,6 +115,7 @@ module gray_core #(
     end
   end
 
+  /*stage 4: shift right*/
   logic [23:0] sum_all;
   assign sum_all    = 24'(s3.sum + s3.green + ROUND);
   assign gray_valid = valid_bit[3];
