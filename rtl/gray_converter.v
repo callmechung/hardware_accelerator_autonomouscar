@@ -9,7 +9,7 @@
 // Throughput : 1 pixel per cycle while m_axis_tready = 1
 // Reset      : aresetn asynchronous, active low (skid: every register; core: valid bits only)
 // Pixel word : s_axis_tdata = {pad[31:24], R[23:16], B[15:8], G[7:0]}; the pad byte is ignored
-// Sideband   : TUSER = SOF (1 bit), TLAST = EOL; carried with their own pixel
+// Sideband   : TUSER = SOF (1 bit), TLAST = EOF; carried with their own pixel
 // ============================================================================
 
 module gray_converter #(
