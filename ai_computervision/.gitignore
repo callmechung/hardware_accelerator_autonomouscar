@@ -1,0 +1,20 @@
+*.npy
+*.pt
+*.tar
+*.zip
+*.log
+__pycache__/
+*.bak*
+.DS_Store
+# results and weights live on Drive, not committed
+context_pack/
+models_final/
+results/
+eval_runtime/
+*.onnx
+*.npz
+eval_runtime_cmp/
+
+# local-only files, not pushed
+CLAUDE.md
+tests/
