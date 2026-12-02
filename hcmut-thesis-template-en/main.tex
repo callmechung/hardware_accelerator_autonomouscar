@@ -1,0 +1,88 @@
+% ============================================================================
+% main.tex - HCMUT Graduation Thesis Template (English-Taught / OISP Program)
+% Build order: pdflatex main -> bibtex main -> pdflatex main -> pdflatex main
+% ============================================================================
+\documentclass{hcmut-thesis}
+
+% --- Thesis Cover & Sub-Cover Metadata (Edit your project details here) ---
+\upperuni{VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY}
+\university{HO CHI MINH CITY UNIVERSITY OF TECHNOLOGY}
+\faculty{FACULTY OF COMPUTER SCIENCE AND ENGINEERING}
+\thesistype{GRADUATION THESIS}
+\major{MAJOR: COMPUTER ENGINEERING} % or COMPUTER SCIENCE
+
+\thesistitle{%
+  YOUR THESIS TITLE LINE 1\\
+  YOUR THESIS TITLE LINE 2\\
+  YOUR THESIS TITLE LINE 3%
+}
+
+\advisor{Ph.D. (Advisor Full Name)}
+
+\students{%
+  (Student 1 Full Name) -- (Student ID 1)\\
+  (Student 2 Full Name) -- (Student ID 2)\\
+  (Student 3 Full Name) -- (Student ID 3)%
+}
+
+\subcoverstudents{%
+  (Student 1 Full Name) -- (Student ID 1)\\
+  (Student 2 Full Name) -- (Student ID 2)\\
+  (Student 3 Full Name) -- (Student ID 3)%
+}
+
+\place{HO CHI MINH CITY}
+\dateyear{(MONTH YEAR)}
+
+\begin{document}
+
+% --- 1. Cover & Sub-Cover Pages ---
+\hypersetup{pageanchor=false}
+\makecoverpage
+\makesubcoverpage
+\hypersetup{pageanchor=true}
+
+% --- 2. Front Matter (Roman Numerals) ---
+\clearpage
+\pagenumbering{roman}
+\setcounter{page}{1}
+
+\input{frontmatter/01_thesis_mission}
+\input{frontmatter/02_declaration}
+\input{frontmatter/03_acknowledgments}
+\input{frontmatter/04_abstract_en}
+\input{frontmatter/05_tom_tat_vi}
+
+\clearpage
+\tableofcontents
+\addcontentsline{toc}{chapter}{Table of Contents}
+
+\clearpage
+\listoffigures
+\addcontentsline{toc}{chapter}{List of Figures}
+
+\clearpage
+\listoftables
+\addcontentsline{toc}{chapter}{List of Tables}
+
+\input{frontmatter/06_acronyms}
+
+% --- 3. Main Body (Arabic Numerals) ---
+\clearpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\input{chapters/ch1_introduction}
+\input{chapters/ch2_theoretical_background}
+\input{chapters/ch3_system_design}
+\input{chapters/ch4_implementation}
+\input{chapters/ch5_experiments_evaluation}
+\input{chapters/ch6_conclusion}
+
+% --- 4. References ---
+\clearpage
+\addcontentsline{toc}{chapter}{References}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
