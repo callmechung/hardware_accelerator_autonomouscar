@@ -1,23 +1,26 @@
 `timescale 1ns/1ps
 
-module sobel_frame_ctrl #(
-    parameter int W = 1280      // number of pixels/column
+// Shared by the IPs that work on a 3x3 window (Sobel, NMS): counts x and y, primes, pads and flushes
+// a frame, and tells line_buffer and window when to push and where the borders are.
+module frame_ctrl #(
+    parameter int W      = 1280,    // number of pixels/column
+    parameter int DATA_W = 8        // bits of one pixel (Sobel 8, NMS 13)
   )(
     input logic aclk,
     input logic aresetn,
 
-    output logic sobel_err,         // error signals to CPU
-    input logic sobel_en,           // enable from system
+    output logic frame_err,         // error signals to CPU (malformed frame)
+    input logic en,                 // enable from system
 
     // interface with skid_buffer
     input logic frame_valid,
     output logic frame_ready,
-    input logic [7:0] frame_data,
+    input logic [DATA_W-1:0] frame_data,
     input logic frame_tlast,
 
     // interface with line_buffer & window
     output logic push,
-    output logic [7:0] push_data,
+    output logic [DATA_W-1:0] push_data,
 
     // for line_buffer
     output logic [$clog2(W)-1 : 0] wr_col,        // write to buffer
@@ -122,22 +125,22 @@ module sobel_frame_ctrl #(
 
     case (cur_stage)
       PRIMING: begin
-        push        = frame_valid & sobel_en;
+        push        = frame_valid & en;
         frame_ready = push;
       end
 
       RUNNING: begin
-        push        = sobel_en & frame_valid;
+        push        = en & frame_valid;
         frame_ready = push;
       end
 
       PADDING: begin
-        push        = sobel_en;
+        push        = en;
         frame_ready = 1'b0;
       end
 
       FLUSHING: begin
-        push        = sobel_en;
+        push        = en;
         frame_ready = 1'b0;
       end
 
@@ -236,10 +239,10 @@ module sobel_frame_ctrl #(
 
   always_ff @(posedge aclk or negedge aresetn) begin : err_flag
     if (!aresetn)
-      sobel_err <= 1'b0;
+      frame_err <= 1'b0;
     else if (frame_valid && frame_ready && frame_tlast &&
              ((col_x != X_LAST) || (row_y == 2'd0)))
-      sobel_err <= 1'b1;
+      frame_err <= 1'b1;
   end
 
 

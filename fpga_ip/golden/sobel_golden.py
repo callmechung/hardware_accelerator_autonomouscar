@@ -2,10 +2,19 @@
 
 Function (spec docs/sobel.docx):
   For every input pixel (x, y) of a W x H frame the IP outputs one beat:
-    TDATA = {5'b0, L1[10:0]},  L1 = |Gx| + |Gy|  (0..1530)
+    TDATA = {3'b0, dir[1:0], L1[10:0]},  L1 = |Gx| + |Gy|  (0..1530)
     Gx = (p[y-1][x+1] + 2 p[y][x+1] + p[y+1][x+1]) - (p[y-1][x-1] + 2 p[y][x-1] + p[y+1][x-1])
     Gy = (p[y+1][x-1] + 2 p[y+1][x] + p[y+1][x+1]) - (p[y-1][x-1] + 2 p[y-1][x] + p[y-1][x+1])
   Border: reflect-101 (OpenCV BORDER_REFLECT_101 = numpy.pad mode='reflect'): index -1 -> 1, W -> W-2.
+  dir (decided 2026-12-02) = the pair of neighbours that NMS compares with the centre, with
+  ax = |Gx|, ay = |Gy| and tan(a) = (a >> 2) + (a >> 3) + (a >> 5) + (a >> 7)  (~ a * tan 22.5 deg,
+  each shift drops its low bits, exactly like the RTL):
+    0  left - right               ay <= tan(ax)     (edge vertical; also a flat pixel)
+    1  top - bottom               ax <= tan(ay)     (edge horizontal)
+    2  top-left - bottom-right    otherwise, Gx and Gy have the same sign
+    3  top-right - bottom-left    otherwise, Gx and Gy have opposite signs
+  The sectors of cv2.Canny (tan 22.5 = 13573 / 2^15, no dropped bits) differ for 2 792 of the
+  1 042 440 non-zero (ax, ay) pairs (selftest prints the count).
   TUSER = SOF on the beat of pixel (0, 0); TLAST = EOF on the beat of pixel (W-1, H-1).
   The golden works on whole images (numpy.pad + shifted sums). It does not model the line buffer or
   the window, so it shares no structure with the RTL.
@@ -75,6 +84,9 @@ import numpy as np
 
 L1_MAX = 1530              # |Gx| + |Gy| <= 765 + 765
 G_MAX = 1020               # |Gx|, |Gy| <= 4 * 255
+TG22 = 13573               # round(tan(22.5 deg) * 2^15), as in OpenCV canny.cpp (selftest only)
+DIR_SHIFT = 11             # TDATA[12:11] = dir
+DIR_H, DIR_V, DIR_D_TLBR, DIR_D_TRBL = 0, 1, 2, 3
 SIDE_TUSER = 1             # bit0 of the side digit
 SIDE_TLAST = 2             # bit1
 SIDE_NOCHECK = 4           # bit2: do not compare TDATA
@@ -99,6 +111,53 @@ def sobel_l1(img):
     """L1 = |Gx| + |Gy| for every pixel (int32 array, 0..1530)."""
     gx, gy = sobel_gxgy(img)
     return np.abs(gx) + np.abs(gy)
+
+
+def tan_rshift(a):
+    """(a >> 2) + (a >> 3) + (a >> 5) + (a >> 7): the RTL approximation of a * tan(22.5 deg)."""
+    a = np.asarray(a, dtype=np.int64)
+    return (a >> 2) + (a >> 3) + (a >> 5) + (a >> 7)
+
+
+def sobel_dir(gx, gy, c=None, k=None):
+    """dir 0..3 for every pixel (see the docstring). gx, gy: int arrays with the signs of sobel_gxgy.
+    Default (c = None): the RTL rule with tan_rshift. With (c, k) = (13573, 15): exact rule of cv2.Canny,
+    ay * 2^k < ax * c (no dropped bits); selftest only."""
+    gx = np.asarray(gx, dtype=np.int64)
+    gy = np.asarray(gy, dtype=np.int64)
+    ax, ay = np.abs(gx), np.abs(gy)
+    if c is None:
+        lr0, tb0 = ay <= tan_rshift(ax), ax <= tan_rshift(ay)  # '<=': gx = 0 or gy = 0 is never diagonal
+    else:
+        lr0, tb0 = (ay << k) < ax * c, (ax << k) < ay * c
+    lr = lr0 | ((ax == 0) & (ay == 0))                    # compare left - right (edge vertical, or flat)
+    tb = ~lr & tb0                                        # compare top - bottom (edge horizontal)
+    same = (gx ^ gy) >= 0                                 # same sign (both non-zero in the diagonal case)
+    return np.where(lr, DIR_H, np.where(tb, DIR_V, np.where(same, DIR_D_TLBR, DIR_D_TRBL))).astype(np.int64)
+
+
+def sobel_tdata(img):
+    """TDATA of every pixel: (dir << 11) | L1 (int64 array)."""
+    gx, gy = sobel_gxgy(img)
+    l1 = np.abs(gx).astype(np.int64) + np.abs(gy)
+    return (sobel_dir(gx, gy) << DIR_SHIFT) | l1
+
+
+def nms_cv(gx, gy, thr, c=None, k=None):
+    """NMS + one threshold (L1 > thr) driven by sobel_dir(c, k), with the neighbour rule of cv2.Canny:
+    left/right and top/bottom: centre > first and >= second; diagonals: centre > both; outside = 0.
+    Used by selftest only, to check dir against cv2.Canny(dx, dy, thr, thr)."""
+    gx = np.asarray(gx, dtype=np.int64)
+    gy = np.asarray(gy, dtype=np.int64)
+    d = sobel_dir(gx, gy, c, k)
+    m = np.pad(np.abs(gx) + np.abs(gy), 1, mode="constant")
+    ctr = m[1:-1, 1:-1]
+    left, right, top, bot = m[1:-1, :-2], m[1:-1, 2:], m[:-2, 1:-1], m[2:, 1:-1]
+    tl, tr, bl, br = m[:-2, :-2], m[:-2, 2:], m[2:, :-2], m[2:, 2:]
+    keep = np.select([d == DIR_H, d == DIR_V, d == DIR_D_TLBR, d == DIR_D_TRBL],
+                     [(ctr > left) & (ctr >= right), (ctr > top) & (ctr >= bot),
+                      (ctr > tl) & (ctr > br), (ctr > tr) & (ctr > bl)])
+    return keep & (ctr > thr)
 
 
 def _reflect101(i, n):
@@ -175,7 +234,7 @@ def build_streams(frames, w):
         if fr["kind"] == "good":
             img = fr["img"]
             p = img.reshape(-1)
-            l1 = sobel_l1(img).reshape(-1)
+            l1 = sobel_tdata(img).reshape(-1)
             n_out, flag = p.size, 0
         else:
             p = fr["pix"]
@@ -353,6 +412,49 @@ def cmd_selftest(a):
     ex = np.array([[10, 10, 50, 50], [10, 10, 50, 50]], dtype=np.uint8)
     report("example 10 10 50 50 (2 rows) gives 0 160 160 0 on both rows",
            sobel_l1(ex).tolist() == [[0, 160, 160, 0], [0, 160, 160, 0]])
+
+    # 2b. dir (TDATA[12:11])
+    ax, ay = np.meshgrid(np.arange(G_MAX + 1, dtype=np.int64), np.arange(G_MAX + 1, dtype=np.int64), indexing="ij")
+    d_ref = sobel_dir(ax, ay)                             # ax, ay >= 0 here: only the sector matters
+    def tan_loop(a):                                      # second way: integer division, plain Python
+        return a // 4 + a // 8 + a // 32 + a // 128
+    tl = {a: tan_loop(a) for a in range(G_MAX + 1)}
+    lr_l = np.array([[b <= tl[a] for b in range(G_MAX + 1)] for a in range(G_MAX + 1)])
+    tb_l = np.array([[(not lr_l[a, b]) and (a <= tl[b]) for b in range(G_MAX + 1)] for a in range(G_MAX + 1)])
+    report(f"every |Gx|, |Gy| in 0..{G_MAX}: sector of sobel_dir == plain-Python a//4 + a//8 + a//32 + a//128 rule",
+           np.array_equal(lr_l, d_ref == DIR_H) and np.array_equal(tb_l, d_ref == DIR_V))
+    d_cv = sobel_dir(ax, ay, TG22, 15)
+    nz = (ax + ay) > 0
+    print(f"  [INFO] sectors of the shift rule vs 13573/2^15 (= cv2.Canny): {int(((d_ref != d_cv) & nz).sum())} of "
+          f"{int(nz.sum())} non-zero (|Gx|, |Gy|) pairs differ")
+    known = {"vedge": DIR_H, "hedge": DIR_V, "diag": DIR_D_TLBR}
+    ok = True
+    inner = np.zeros((6, 8), dtype=bool)
+    inner[1:-1, 1:-1] = True                              # the 1-pixel border is reflected: not a clean edge
+    for name, want in known.items():
+        im = make_image(name, 8, 6, rng)
+        gx_, gy_ = sobel_gxgy(im)
+        on = ((np.abs(gx_) + np.abs(gy_)) > 0) & inner
+        ok &= bool(np.all(sobel_dir(gx_, gy_)[on] == want)) and bool(on.any())
+    anti = np.fliplr(make_image("diag", 8, 6, rng))
+    gx_, gy_ = sobel_gxgy(anti)
+    on = ((np.abs(gx_) + np.abs(gy_)) > 0) & inner
+    ok &= bool(np.all(sobel_dir(gx_, gy_)[on] == DIR_D_TRBL)) and bool(on.any())
+    flat = make_image("flat", 5, 4, rng)
+    ok &= bool(np.all(sobel_tdata(flat) == 0))
+    report("dir inside edge pictures: vertical edge 0, horizontal edge 1, diagonal x+y 2, diagonal x-y 3; flat TDATA 0", ok)
+    if cv2 is None:
+        print("  [SKIP] OpenCV not installed: no comparison of dir with cv2.Canny")
+    else:
+        same = True
+        for im in imgs[:100] + [rng.integers(0, 256, size=(40, 64), dtype=np.uint8) for _ in range(5)]:
+            gx_, gy_ = sobel_gxgy(im)
+            dx, dy = gx_.astype(np.int16), gy_.astype(np.int16)
+            for thr in (0, 50, 200):
+                ref = cv2.Canny(dx, dy, thr, thr, L2gradient=False) > 0
+                same &= np.array_equal(ref, nms_cv(gx_, gy_, thr, TG22, 15))
+        report("dir with tan = 13573/2^15: NMS driven by dir == cv2.Canny(dx, dy, T, T) "
+               "(105 images, T = 0, 50, 200): checks the codes, the signs and the neighbours", same)
 
     # 3. gen -> files -> check, with malformed frames, for a few widths
     with tempfile.TemporaryDirectory() as tmp:

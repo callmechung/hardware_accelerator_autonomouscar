@@ -27,7 +27,8 @@ prep writes, for image k (folders img_00, img_01, ...):
                   side digit: bit0 = TUSER (SOF, pixel (0, 0)), bit1 = TLAST (EOF, pixel (W-1, H-1)),
                               bit2 = 0 (TDATA is always compared: no malformed frame here), bit3 = 0
                   Same format as golden/sobel_golden.py: one line fits logic [19:0],
-                  [17] = TLAST, [16] = TUSER, [15:0] = TDATA = |Gx| + |Gy| (0..1530).
+                  [17] = TLAST, [16] = TUSER, [15:0] = TDATA = {3'b0, dir[1:0], L1[10:0]},
+                  L1 = |Gx| + |Gy| (0..1530), dir = NMS direction (see sobel_golden.py).
     valid.txt     one cycle per line, 0/1: "a source that is idle may start a new beat this cycle"
                   (once TVALID is up it stays up until the handshake). Probability = pv (0..1).
     ready.txt     one cycle per line, 0/1: value of m_axis_tready of sobel_wrapper in that cycle. Probability = pr.
@@ -69,7 +70,7 @@ import numpy as np
 from PIL import Image
 
 from gray_core_golden import COEFS, gray, check_coefs                 # bit-exact gray step
-from sobel_golden import sobel_l1, L1_MAX, SIDE_TUSER, SIDE_TLAST      # bit-exact Sobel step
+from sobel_golden import sobel_l1, sobel_tdata, L1_MAX, SIDE_TUSER, SIDE_TLAST      # bit-exact Sobel step
 
 # One image = one MM2S transfer of 4 bytes per pixel. "Width of Buffer Length Register" = 22 bits
 # (decision 2026-11-23), so a transfer holds at most (2**22 - 1) // 4 = 1,048,575 pixels.
@@ -136,6 +137,7 @@ def cmd_prep(a):
         y = gray(r, g, b, coef)                                             # int64, 0..255
         y_img = y.reshape(h, w)
         l1 = np.asarray(sobel_l1(y_img), dtype=np.int64)                    # 0..1530
+        tdata = np.asarray(sobel_tdata(y_img), dtype=np.int64)              # (dir << 11) | L1
         assert int(y.min()) >= 0 and int(y.max()) <= 255
         assert int(l1.min()) >= 0 and int(l1.max()) <= L1_MAX
 
@@ -152,7 +154,7 @@ def cmd_prep(a):
             (d / old).unlink(missing_ok=True)
         write_lines(d / "pix.hex", ["%08x" % v for v in word.tolist()])
         write_lines(d / "side.hex", ["%01x" % s for s in side_in.tolist()])
-        write_lines(d / "expected.hex", ["%01x%04x" % (s, v) for s, v in zip(side_out.tolist(), l1.ravel().tolist())])
+        write_lines(d / "expected.hex", ["%01x%04x" % (s, v) for s, v in zip(side_out.tolist(), tdata.ravel().tolist())])
         write_lines(d / "valid.txt", [str(int(x)) for x in (rng.random(a.cycles) < a.pv)])
         write_lines(d / "ready.txt", [str(int(x)) for x in (rng.random(a.cycles) < a.pr)])
         write_lines(d / "info.txt", [f"{w} {h}", p.name])
@@ -235,7 +237,7 @@ def cmd_post(a):
         print(line)
 
         if len(dut) == n and not dut_x.any():
-            ip = to_view(dut & 0xFFFF, a.view).reshape(h, w)
+            ip = to_view(dut & 0x7FF, a.view).reshape(h, w)                 # L1 = TDATA[10:0]
             Image.fromarray(ip).save(d / "ip.png")
             if a.src and (Path(a.src) / name).exists():
                 src_rgb = np.asarray(Image.open(Path(a.src) / name).convert("RGB"), dtype=np.uint8)

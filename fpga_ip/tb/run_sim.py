@@ -46,8 +46,8 @@ TESTS = {
     },
     "sobel": {
         "top": "tb_sobel",
-        "srcs": ["rtl/sobel_wrapper.v", "rtl/sobel_frame_ctrl.sv", "rtl/sobel_line_buffer.sv",
-                 "rtl/sobel_window.sv", "rtl/sobel_core.sv", "rtl/skid_buffer.sv",
+        "srcs": ["rtl/sobel_wrapper.v", "rtl/frame_ctrl.sv", "rtl/line_buffer.sv",
+                 "rtl/window.sv", "rtl/sobel_core.sv", "rtl/skid_buffer.sv",
                  "tb/tb_sobel_converter.sv"],
         "golden": "golden/sobel_golden.py",
         "width": 16,                      # default W: golden --width and xelab -generic_top W=...

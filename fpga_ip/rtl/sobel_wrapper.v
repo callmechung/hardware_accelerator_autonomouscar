@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
 // sobel_wrapper: 3x3 Sobel edge detector, AXI4-Stream in (8-bit) and out (16-bit).
+//   m_axis_tdata = {3'b000, dir[1:0], L1[10:0]}: L1 = |Gx| + |Gy|, dir = NMS direction (sobel_core)
 //
 //   (gray_core -> skid_out) ==> s_axis --> u_frame_ctrl --> u_line_buf
 //                                               |               |
@@ -29,7 +30,7 @@ module sobel_wrapper #(
     //input  wire        s_axis_tuser,   // unused: frame_ctrl generates SOF internally
     input  wire        s_axis_tlast,
 
-    // downstream: 16-bit Sobel gradient magnitude (|Gx| + |Gy|)
+    // downstream: {3'b000, dir[1:0], L1[10:0]}, L1 = |Gx| + |Gy|
     output wire        m_axis_tvalid,
     input  wire        m_axis_tready,
     output wire [15:0] m_axis_tdata,
@@ -79,14 +80,15 @@ module sobel_wrapper #(
     // ------------------------------------------------------------------------
     // Frame Controller
     // ------------------------------------------------------------------------
-    sobel_frame_ctrl #(
-        .W (W)
+    frame_ctrl #(
+        .W      (W),
+        .DATA_W (8)
     ) u_frame_ctrl (
         .aclk        (aclk),
         .aresetn     (aresetn),
 
-        .sobel_err   (sobel_err),
-        .sobel_en    (sobel_en),
+        .frame_err   (sobel_err),
+        .en          (sobel_en),
 
         .frame_valid (s_axis_tvalid),
         .frame_ready (s_axis_tready),
@@ -111,8 +113,9 @@ module sobel_wrapper #(
     // ------------------------------------------------------------------------
     // Line Buffer
     // ------------------------------------------------------------------------
-    sobel_line_buffer #(
-        .W (W)
+    line_buffer #(
+        .W      (W),
+        .DATA_W (8)
     ) u_line_buf (
         .aclk    (aclk),
 
@@ -128,11 +131,14 @@ module sobel_wrapper #(
     // ------------------------------------------------------------------------
     // 3x3 Window Generator
     // ------------------------------------------------------------------------
-    sobel_window u_window (
+    window #(
+        .DATA_W      (8),
+        .ZERO_BORDER (1'b0)               // reflect-101
+    ) u_window (
         .aclk      (aclk),
         .aresetn   (aresetn),
 
-        .sobel_en  (sobel_en),
+        .en        (sobel_en),
 
         .push_en   (push_en),
         .top_line  (top_line),
