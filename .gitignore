@@ -13,3 +13,10 @@ __pycache__/
 build/
 ~$*
 *.tmp
+fpga_ip/ref/
+fpga_ip/board/data/, fpga_ip/board/overlays/, fpga_ip/board.zip, fpga_ip/board/results/, fpga_ip/board/results.zip
+fpga_ip/board/data/
+fpga_ip/board/overlays/
+fpga_ip/board/results/
+fpga_ip/board/results.zip
+fpga_ip/board.zip

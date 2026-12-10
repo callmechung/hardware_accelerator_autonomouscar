@@ -52,6 +52,14 @@ TESTS = {
         "golden": "golden/sobel_golden.py",
         "width": 16,                      # default W: golden --width and xelab -generic_top W=...
     },
+    "hough": {
+        "top": "tb_hough",
+        "srcs": ["rtl/hough_wrapper.v", "rtl/hough_pkg.sv", "rtl/hough_axil.sv",
+                 "rtl/hough_fifo.sv", "rtl/hough_lane.sv", "rtl/hough_peak.sv",
+                 "rtl/hough_core.sv", "tb/tb_hough.sv"],
+        "golden": "golden/hough_sim_golden.py",
+        "width": 128,
+    },
 }
 
 # Folders searched for the Vivado tools when xvlog is not on PATH.
