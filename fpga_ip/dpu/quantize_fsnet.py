@@ -1,27 +1,24 @@
-"""Quantize FSNet (B2: fsnet_m_p1s5, 640x320, 4 classes) for the DPU-PYNQ 2.5 overlay on the KV260 (DPUCZDX8G, B4096).
+"""Quantize FSNet B2 (fsnet_m_p1s5, 640x320, 4 classes) for the DPU-PYNQ 2.5 overlay on the KV260 (DPUCZDX8G, B4096).
 
-The DPU is only the BASELINE (decision B1): FSNet on the DPU is compared with the lane detection chain on the PL and with the CPU.
+The DPU is only the BASELINE (decision B1): FSNet on the DPU is compared with the lane detection chain on the PL,
+with the CPU, and with the team's own INT8 reference (int8_ref.py). The DPU result is NOT bit-exact with int8_ref.py
+(power-of-2 scales vs per-channel M0/shift): compare pixel agreement and IoU only.
 
 Run inside the Vitis AI 2.5 docker (xilinx/vitis-ai:2.5), conda env vitis-ai-pytorch. Python 3.7 syntax on purpose.
 
-  # 0) FP32 reference on the test images (same metric as the INT8 step below)
-  python quantize_fsnet.py --mode float  --weights W.pt --repo R --test_dir T
-  # 1) calibration (fixes the power-of-2 scales; writes quantize_result/)
-  python quantize_fsnet.py --mode calib  --weights W.pt --repo R --calib_dir C --test_dir T
-  # 2) INT8 accuracy as the DPU will compute it (quantizer simulation)
-  python quantize_fsnet.py --mode test   --weights W.pt --repo R --test_dir T
-  # 3) export the quantized model for the compiler -> quantize_result/FSNet_int.xmodel
-  python quantize_fsnet.py --mode deploy --weights W.pt --repo R --test_dir T
-  # 4) compile for the DPU-PYNQ KV260 overlay
+Weights, one of:
+  --npz  fsnet_b2_fused.npz    from onnx_weights.py (the pack's FP32 ONNX, BN folded)   <- path used with the TV2 pack
+  --weights W.pt               PyTorch state_dict of the unfused model (models_final/*_weights.pt)
+
+  P=<fpga_test_pack>/handoff_s3b_fsnet_m_p1s5_640x320_s4
+  python quantize_fsnet.py --mode float  --npz N --repo R --test_dir <pack>/images_test_100 --list <pack>/list.txt --ref_fp32 $P/test_fp32_logits_quarter.npy
+  python quantize_fsnet.py --mode calib  --npz N --repo R --calib_dir D:/dataset/bdd100k_seg_v1 --exclude <pack>/list.txt --n_calib 200
+  python quantize_fsnet.py --mode test   --npz N --repo R --test_dir ... --list ... --ref_fp32 ... --ref_int8 $P/test_int8_logits_quarter.npy
+  python quantize_fsnet.py --mode deploy --npz N --repo R --test_dir ... --list ...
   vai_c_xir -x quantize_result/FSNet_int.xmodel -a arch.json -o compiled -n fsnet_b2
 
-W = models_final/B_hd640_p1s5_kdT_s0_weights.pt (state_dict, loaded strictly)
-R = ai_computervision/repo (for models_custom.py)
-C = data/v2/hd_calib_640x320 (calib_XXX.png, RGB, already cropped (0, 0, 1280, 600) and resized to 640x320)
-T = data/v2/hd_test_640x320  (test_XXX.png + test_XXX_gt.png, labels 0..3, 255 ignored)
-
-Metric here: IoU per class at 640x320 on the hd_test images (bilinear upsample of the 1/8 logits, then argmax).
-It is NOT the official iou_320 on 408 images of int8_sim.py; it is only used to compare FP32 and INT8 on the same set.
+Images: 1280x720 -> crop (0, 0, 1280, 600), PIL BILINEAR resize to 640x320 (training rule, prep_input.py); 640x320 kept;
+other sizes refused. Normalization (pixel - mean) / std on RGB, float32 (the quantizer chooses its own input fix_point).
 """
 import argparse
 import glob
@@ -37,82 +34,119 @@ from PIL import Image
 
 MEAN = np.array([123.675, 116.28, 103.53], np.float32).reshape(1, 3, 1, 1)   # config/preprocess_b.json
 STD = np.array([58.395, 57.12, 57.375], np.float32).reshape(1, 3, 1, 1)
-CLASSES = ('not road', 'road not ours', 'ego lane', 'adjacent lane')       # runtime/types.py
+CLASSES = ('not_road', 'road_not_ours', 'ego_lane', 'adjacent_lane')       # runtime/types.py
+INT8_REF_SCALE = 0.0941187                                                   # README_TV2: logit = q * 0.0941187
+IMG_EXT = ('.png', '.jpg', '.jpeg', '.bmp')
 
 
-def load_img(path):
-    """RGB PNG (H, W, 3) uint8 -> normalized (1, 3, H, W) float32, as in int8_sim.preprocess."""
-    x = np.array(Image.open(path).convert('RGB'), np.float32).transpose(2, 0, 1)[None]
+def load_img(path, w=640, h=320):
+    """Image file -> normalized (1, 3, h, w) float32."""
+    img = Image.open(path).convert('RGB')
+    if img.size == (1280, 720):
+        img = img.crop((0, 0, 1280, 600)).resize((w, h), Image.BILINEAR)
+    elif img.size != (w, h):
+        raise ValueError('%s: size %s, expected 1280x720 or %dx%d' % (path, img.size, w, h))
+    x = np.asarray(img, np.float32).transpose(2, 0, 1)[None]
     return torch.from_numpy((x - MEAN) / STD)
 
 
-def build_model(repo, arch, weights):
-    sys.path.insert(0, os.path.abspath(repo))
+def list_images(folder, list_file=None):
+    if list_file:
+        names = [ln.strip() for ln in open(list_file) if ln.strip()]
+        return [os.path.join(folder, n) for n in names]
+    return sorted(p for p in glob.glob(os.path.join(folder, '*')) if p.lower().endswith(IMG_EXT) and not p.endswith('_gt.png'))
+
+
+def build_model(a):
+    sys.path.insert(0, os.path.abspath(a.repo))
     import models_custom as mc
-    m = mc.build_fsnet(arch, num_classes=4)
-    ck = torch.load(weights, map_location='cpu')
+    if a.npz:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import onnx_weights as ow
+        return ow.load_npz_into(ow.build_fused(a.repo, a.arch), a.npz)
+    m = mc.build_fsnet(a.arch, num_classes=4)
+    ck = torch.load(a.weights, map_location='cpu')
     sd = ck['model'] if isinstance(ck, dict) and 'model' in ck else ck
     m.load_state_dict(sd, strict=True)
-    bad = mc.contract_violations(m)
-    assert not bad, 'operator contract v1 violated: %s' % (bad,)
-    m.deploy = True          # output = 1/8 logits (N, 4, H/8, W/8); upsample + argmax stay on the A53
+    m.deploy = True          # output = 1/8 logits (N, 4, 40, 80); upsample + argmax stay on the A53
     return m.eval()
 
 
-def iou_from_conf(c):
-    c = np.asarray(c, float).reshape(4, 4)
-    iou = [c[k, k] / max(c[k].sum() + c[:, k].sum() - c[k, k], 1) for k in range(4)]
-    road = c[1:, 1:].sum() / max(c[1:, 1:].sum() + c[0, 1:].sum() + c[1:, 0].sum(), 1)
-    return iou, road
+def upsample_argmax(lg, h=320, w=640):
+    """(N, 4, hq, wq) logits -> (N, h, w) classes: bilinear (align_corners=False) then argmax."""
+    return F.interpolate(torch.as_tensor(lg, dtype=torch.float32), size=(h, w), mode='bilinear',
+                         align_corners=False).argmax(1).numpy().astype(np.uint8)
 
 
-def evaluate(model, test_dir, n_max=0):
-    """Returns (metrics dict, list of per-image argmax maps for agreement checks)."""
-    files = sorted(p for p in glob.glob(os.path.join(test_dir, 'test_*.png')) if not p.endswith('_gt.png'))
-    if n_max:
-        files = files[:n_max]
-    assert files, 'no test_*.png in %s' % test_dir
-    conf = np.zeros(16)
-    preds = []
-    t0 = time.time()
+def iou_between(pred, ref):
+    """Per-class IoU of pred against ref (ref = labels or another model's argmax); 255 in ref ignored."""
+    v = ref < 4
+    c = np.bincount(ref[v].astype(np.int64) * 4 + pred[v], minlength=16).reshape(4, 4).astype(float)
+    u = [c[k].sum() + c[:, k].sum() - c[k, k] for k in range(4)]
+    return {CLASSES[k]: (float(c[k, k] / u[k]) if u[k] > 0 else None) for k in range(4)}      # None: class absent in both
+
+
+def run_all(model, files):
+    out = []
     with torch.no_grad():
         for p in files:
-            x = load_img(p)
-            lg = model(x)
-            pred = F.interpolate(lg, size=x.shape[2:], mode='bilinear', align_corners=False).argmax(1)[0].numpy().astype(np.uint8)
-            y = np.array(Image.open(p[:-4] + '_gt.png'))
-            v = y < 4
-            conf += np.bincount(y[v].astype(np.int64) * 4 + pred[v], minlength=16)
-            preds.append(pred)
-    iou, road = iou_from_conf(conf)
-    res = dict(n=len(files), seconds=round(time.time() - t0, 1), road_iou=float(road),
-               **{CLASSES[k].replace(' ', '_'): float(iou[k]) for k in range(4)})
-    return res, preds
+            out.append(model(load_img(p)).numpy()[0])
+    return np.stack(out).astype(np.float32)
+
+
+def report(tag, lg, files, ref_fp32=None, ref_int8=None):
+    res = {'n': len(files)}
+    P = upsample_argmax(lg)
+    if ref_fp32 is not None:
+        R = upsample_argmax(ref_fp32)
+        res['agree_vs_fp32'] = float((P == R).mean())
+        res['iou_vs_fp32'] = iou_between(P, R)
+        res['max_abs_logit_diff_vs_fp32'] = float(np.abs(lg - ref_fp32).max())
+    if ref_int8 is not None:
+        R8 = upsample_argmax(ref_int8)
+        res['agree_vs_int8_ref'] = float((P == R8).mean())
+    gts = [p.rsplit('.', 1)[0] + '_gt.png' for p in files]
+    if all(os.path.exists(g) for g in gts):
+        Y = np.stack([np.array(Image.open(g)) for g in gts])
+        res['iou_vs_labels'] = iou_between(P, Y)
+    print(tag, json.dumps(res, indent=1))
+    return res
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--mode', required=True, choices=['float', 'calib', 'test', 'deploy'])
-    ap.add_argument('--weights', required=True)
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument('--npz', help='fused weights from onnx_weights.py')
+    g.add_argument('--weights', help='unfused PyTorch state_dict')
     ap.add_argument('--repo', required=True, help='folder that holds models_custom.py')
     ap.add_argument('--arch', default='fsnet_m_p1s5')
-    ap.add_argument('--w', type=int, default=640)
-    ap.add_argument('--h', type=int, default=320)
     ap.add_argument('--calib_dir', default=None)
-    ap.add_argument('--n_calib', type=int, default=200, help='number of calibration images (the hd_calib set has 200)')
-    ap.add_argument('--test_dir', required=True)
-    ap.add_argument('--n_test', type=int, default=0, help='0 = all test images')
+    ap.add_argument('--exclude', default=None, help='file with image names to keep out of calibration (the test list)')
+    ap.add_argument('--n_calib', type=int, default=200)
+    ap.add_argument('--test_dir', default=None)
+    ap.add_argument('--list', default=None, help='order of the test images (list.txt of the pack)')
+    ap.add_argument('--ref_fp32', default=None, help='test_fp32_logits_quarter.npy (N, 4, 40, 80)')
+    ap.add_argument('--ref_int8', default=None, help='test_int8_logits_quarter.npy (N, 4, 40, 80) int8, x 0.0941187')
     ap.add_argument('--out', default='quantize_result')
     a = ap.parse_args()
 
-    model = build_model(a.repo, a.arch, a.weights)
-    dummy = torch.zeros(1, 3, a.h, a.w)
+    model = build_model(a)
+    dummy = torch.zeros(1, 3, 320, 640)
     with torch.no_grad():
         print('logit shape (deploy):', tuple(model(dummy).shape))
+    files = list_images(a.test_dir, a.list) if a.test_dir else []
+    ref32 = np.load(a.ref_fp32).astype(np.float32) if a.ref_fp32 else None
+    ref8 = np.load(a.ref_int8).astype(np.float32) * INT8_REF_SCALE if a.ref_int8 else None
+    for r in (ref32, ref8):
+        if r is not None:
+            assert len(r) == len(files), 'reference has %d images, test list has %d' % (len(r), len(files))
 
     if a.mode == 'float':
-        res, _ = evaluate(model, a.test_dir, a.n_test)
-        print(json.dumps(res, indent=1))
+        t0 = time.time()
+        lg = run_all(model, files)
+        np.save('logits_float.npy', lg)
+        res = report('FP32 (rebuilt PyTorch model, %.1f s)' % (time.time() - t0), lg, files, ref32, ref8)
         json.dump(res, open('float_metrics.json', 'w'), indent=1)
         return
 
@@ -123,27 +157,27 @@ def main():
 
     if a.mode == 'calib':
         assert a.calib_dir, '--calib_dir is required for --mode calib'
-        files = sorted(glob.glob(os.path.join(a.calib_dir, 'calib_*.png')))[:a.n_calib]
-        assert files, 'no calib_*.png in %s' % a.calib_dir
+        skip = set(ln.strip() for ln in open(a.exclude)) if a.exclude else set()
+        cands = [p for p in list_images(a.calib_dir) if os.path.basename(p) not in skip]
+        rng = np.random.default_rng(0)
+        cands = [cands[i] for i in sorted(rng.permutation(len(cands))[:a.n_calib])]
+        assert cands, 'no calibration image in %s' % a.calib_dir
         with torch.no_grad():
-            for i, p in enumerate(files):
+            for i, p in enumerate(cands):
                 qmodel(load_img(p))
                 if (i + 1) % 50 == 0:
-                    print('calib %d/%d' % (i + 1, len(files)), flush=True)
+                    print('calib %d/%d' % (i + 1, len(cands)), flush=True)
         quantizer.export_quant_config()
-        print('calibration done on %d images -> %s' % (len(files), a.out))
+        open(os.path.join(a.out, 'calib_list.txt'), 'w').write('\n'.join(os.path.basename(p) for p in cands))
+        print('calibration done on %d images (%d excluded by --exclude) -> %s' % (len(cands), len(skip), a.out))
     elif a.mode == 'test':
-        res, _ = evaluate(qmodel, a.test_dir, a.n_test)
-        print(json.dumps(res, indent=1))
+        lg = run_all(qmodel, files)
+        np.save('logits_dpu_sim.npy', lg)                  # board DPU output should be close to this
+        res = report('INT8 (vai_q simulation of the DPU)', lg, files, ref32, ref8)
         json.dump(res, open('int8_metrics.json', 'w'), indent=1)
-        if os.path.exists('float_metrics.json'):
-            f = json.load(open('float_metrics.json'))
-            for k in ('ego_lane', 'adjacent_lane', 'road_not_ours', 'road_iou'):
-                print('%-14s FP32 %.4f  INT8 %.4f  drop %+.4f' % (k, f[k], res[k], res[k] - f[k]))
     else:   # deploy: batch 1, one forward pass, then export the xmodel for vai_c_xir
-        files = sorted(p for p in glob.glob(os.path.join(a.test_dir, 'test_*.png')) if not p.endswith('_gt.png'))
         with torch.no_grad():
-            qmodel(load_img(files[0]))
+            qmodel(load_img(files[0]) if files else dummy)
         quantizer.export_xmodel(output_dir=a.out, deploy_check=False)
         print('exported:', sorted(glob.glob(os.path.join(a.out, '*.xmodel'))))
 

@@ -28,11 +28,29 @@ COLORS = np.array([[0, 0, 0], [0, 140, 255], [0, 255, 0], [255, 128, 0]], np.uin
 
 
 def preprocess_frame(bgr):
-    """BGR 1280x720 uint8 -> normalized RGB (320, 640, 3) float32, the training rule (crop, PIL bilinear resize)."""
+    """BGR 1280x720 (crop + PIL bilinear resize, the training rule) or 640x320 (kept) -> normalized RGB (320, 640, 3) float32."""
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    l, t, r, b = CROP
-    img = Image.fromarray(rgb[t:b, l:r]).resize(OUT_WH, Image.BILINEAR)
-    return (np.asarray(img, np.float32) - MEAN) / STD
+    if rgb.shape[:2] == (720, 1280):
+        l, t, r, b = CROP
+        rgb = np.asarray(Image.fromarray(rgb[t:b, l:r]).resize(OUT_WH, Image.BILINEAR))
+    elif rgb.shape[:2] != (OUT_WH[1], OUT_WH[0]):
+        raise ValueError(f'frame {rgb.shape[1]}x{rgb.shape[0]}: expected 1280x720 or 640x320')
+    return (np.asarray(rgb, np.float32) - MEAN) / STD
+
+
+def run_list(net, files):
+    """Run the DPU on image files (order = list.txt). Returns (N, 4, 40, 80) float32 logits (NCHW, like the pack) and DPU seconds."""
+    lg, ts = [], []
+    for f in files:
+        out, dt = net.run(preprocess_frame(cv2.imread(str(f))))
+        lg.append(out.transpose(2, 0, 1)); ts.append(dt)
+    return np.stack(lg).astype(np.float32), ts
+
+
+def agreement(lg, ref):
+    """Pixel agreement at 320x640 between two (N, 4, 40, 80) logit sets (argmax after bilinear upsample)."""
+    a = [postprocess(x.transpose(1, 2, 0)) == postprocess(y.transpose(1, 2, 0)) for x, y in zip(lg, ref)]
+    return float(np.mean(a))
 
 
 class DpuFsnet:
