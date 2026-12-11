@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
-<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Wed Dec  9 21:26:37 2026" VIVADOVERSION="2025.1">
+<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Fri Dec 11 16:01:34 2026" VIVADOVERSION="2025.1">
 
   <SYSTEMINFO ARCH="zynquplus" BOARD="xilinx.com:kv260_som:part0:1.4" DEVICE="xck26" NAME="hys_loopback" PACKAGE="sfvc784" SPEEDGRADE="-2LV"/>
 
@@ -1758,9 +1758,9 @@
           <CONNECTIONS>
             <CONNECTION INSTANCE="axi_dma_0" PORT="axi_resetn"/>
             <CONNECTION INSTANCE="gray_converter_0" PORT="aresetn"/>
-            <CONNECTION INSTANCE="nms_wrapper_0" PORT="aresetn"/>
             <CONNECTION INSTANCE="sobel_wrapper_0" PORT="aresetn"/>
             <CONNECTION INSTANCE="hys_wrapper_0" PORT="aresetn"/>
+            <CONNECTION INSTANCE="nms_wrapper_0" PORT="aresetn"/>
           </CONNECTIONS>
         </PORT>
         <PORT DIR="O" LEFT="0" NAME="peripheral_reset" POLARITY="ACTIVE_HIGH" RIGHT="0" SIGIS="rst"/>
@@ -4774,9 +4774,9 @@
             <CONNECTION INSTANCE="smartconnect_data" PORT="aclk"/>
             <CONNECTION INSTANCE="proc_sys_reset_0" PORT="slowest_sync_clk"/>
             <CONNECTION INSTANCE="gray_converter_0" PORT="aclk"/>
-            <CONNECTION INSTANCE="nms_wrapper_0" PORT="aclk"/>
             <CONNECTION INSTANCE="sobel_wrapper_0" PORT="aclk"/>
             <CONNECTION INSTANCE="hys_wrapper_0" PORT="aclk"/>
+            <CONNECTION INSTANCE="nms_wrapper_0" PORT="aclk"/>
           </CONNECTIONS>
         </PORT>
         <PORT DIR="I" LEFT="0" NAME="pl_ps_irq0" RIGHT="0" SENSITIVITY="LEVEL_HIGH" SIGIS="INTERRUPT"/>

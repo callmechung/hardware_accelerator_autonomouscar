@@ -1377,19 +1377,8 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
     CONFIG.M_TUSER_WIDTH {1} \
     CONFIG.S_TDATA_NUM_BYTES {1} \
     CONFIG.S_TUSER_WIDTH {1} \
-    CONFIG.TDEST_WIDTH {1} \
+    CONFIG.TDEST_WIDTH {0} \
     CONFIG.TID_WIDTH {0} \
-  ] $axis_broadcaster_0
-
-  set_property -dict [list \
-    CONFIG.HAS_TKEEP.VALUE_MODE {auto} \
-    CONFIG.HAS_TREADY.VALUE_MODE {auto} \
-    CONFIG.HAS_TSTRB.VALUE_MODE {auto} \
-    CONFIG.M_TDATA_NUM_BYTES.VALUE_MODE {auto} \
-    CONFIG.M_TUSER_WIDTH.VALUE_MODE {auto} \
-    CONFIG.S_TDATA_NUM_BYTES.VALUE_MODE {auto} \
-    CONFIG.S_TUSER_WIDTH.VALUE_MODE {auto} \
-    CONFIG.TID_WIDTH.VALUE_MODE {auto} \
   ] $axis_broadcaster_0
 
 
@@ -1415,11 +1404,11 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net proc_sys_reset_0_peripheral_aresetn  [get_bd_pins proc_sys_reset_0/peripheral_aresetn] \
   [get_bd_pins axi_dma_0/axi_resetn] \
   [get_bd_pins gray_converter_0/aresetn] \
-  [get_bd_pins nms_wrapper_0/aresetn] \
   [get_bd_pins sobel_wrapper_0/aresetn] \
-  [get_bd_pins hys_wrapper_0/aresetn] \
   [get_bd_pins axis_broadcaster_0/aresetn] \
-  [get_bd_pins hough_wrapper_0/aresetn]
+  [get_bd_pins hough_wrapper_0/aresetn] \
+  [get_bd_pins hys_wrapper_0/aresetn] \
+  [get_bd_pins nms_wrapper_0/aresetn]
   connect_bd_net -net zynq_ultra_ps_e_0_pl_clk0  [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] \
   [get_bd_pins zynq_ultra_ps_e_0/maxihpm0_fpd_aclk] \
   [get_bd_pins zynq_ultra_ps_e_0/saxihp0_fpd_aclk] \
@@ -1430,11 +1419,11 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   [get_bd_pins smartconnect_data/aclk] \
   [get_bd_pins proc_sys_reset_0/slowest_sync_clk] \
   [get_bd_pins gray_converter_0/aclk] \
-  [get_bd_pins nms_wrapper_0/aclk] \
   [get_bd_pins sobel_wrapper_0/aclk] \
-  [get_bd_pins hys_wrapper_0/aclk] \
   [get_bd_pins axis_broadcaster_0/aclk] \
-  [get_bd_pins hough_wrapper_0/aclk]
+  [get_bd_pins hough_wrapper_0/aclk] \
+  [get_bd_pins hys_wrapper_0/aclk] \
+  [get_bd_pins nms_wrapper_0/aclk]
   connect_bd_net -net zynq_ultra_ps_e_0_pl_resetn0  [get_bd_pins zynq_ultra_ps_e_0/pl_resetn0] \
   [get_bd_pins proc_sys_reset_0/ext_reset_in]
 
@@ -1459,8 +1448,8 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
    "Clocking and Reset View_TopLeft":"-899,-114",
    "Color Coded_ScaleFactor":"1.06644",
    "Color Coded_TopLeft":"-602,3",
-   "Default View_ScaleFactor":"1.49283",
-   "Default View_TopLeft":"1179,107",
+   "Default View_ScaleFactor":"0.717936",
+   "Default View_TopLeft":"1079,313",
    "ExpandedHierarchyInLayout":"",
    "Interfaces View_ScaleFactor":"0.8",
    "Interfaces View_TopLeft":"-874,-734",
@@ -1468,36 +1457,36 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
    "No Loops_TopLeft":"-612,3",
    "guistr":"# # String gsaved with Nlview 7.8.0 2024-04-26 e1825d835c VDI=44 GEI=38 GUI=JA:21.0
 #  -string -flagsOSRD
-preplace inst zynq_ultra_ps_e_0 -pg 1 -lvl 5 -x 1420 -y 120 -defaultsOSRD
-preplace inst axi_dma_0 -pg 1 -lvl 7 -x 2240 -y 340 -defaultsOSRD
-preplace inst smartconnect_ctrl -pg 1 -lvl 6 -x 1880 -y 370 -defaultsOSRD
-preplace inst smartconnect_data -pg 1 -lvl 4 -x 1000 -y 90 -defaultsOSRD
+preplace inst zynq_ultra_ps_e_0 -pg 1 -lvl 5 -x 1490 -y 120 -defaultsOSRD
+preplace inst axi_dma_0 -pg 1 -lvl 7 -x 2430 -y 340 -defaultsOSRD
+preplace inst smartconnect_ctrl -pg 1 -lvl 6 -x 1990 -y 370 -defaultsOSRD
+preplace inst smartconnect_data -pg 1 -lvl 4 -x 1060 -y 90 -defaultsOSRD
 preplace inst proc_sys_reset_0 -pg 1 -lvl 1 -x 200 -y 400 -defaultsOSRD
-preplace inst gray_converter_0 -pg 1 -lvl 2 -x 500 -y 480 -defaultsOSRD
-preplace inst sobel_wrapper_0 -pg 1 -lvl 3 -x 730 -y 500 -defaultsOSRD
-preplace inst nms_wrapper_0 -pg 1 -lvl 4 -x 1000 -y 510 -defaultsOSRD
-preplace inst hys_wrapper_0 -pg 1 -lvl 5 -x 1420 -y 520 -defaultsOSRD
-preplace inst hough_wrapper_0 -pg 1 -lvl 7 -x 2240 -y 550 -defaultsOSRD
-preplace inst axis_broadcaster_0 -pg 1 -lvl 6 -x 1880 -y 530 -defaultsOSRD
-preplace netloc proc_sys_reset_0_interconnect_aresetn 1 1 5 380J 390 NJ 390 850 390 NJ 390 NJ
-preplace netloc proc_sys_reset_0_peripheral_aresetn 1 1 6 380 560 620 590 870 590 1130 600 1730 610 2080
-preplace netloc zynq_ultra_ps_e_0_pl_clk0 1 0 7 30 500 370 570 610 580 840 180 1130 230 1720 620 2070
-preplace netloc zynq_ultra_ps_e_0_pl_resetn0 1 0 6 20 300 NJ 300 NJ 300 NJ 300 NJ 300 1710
-preplace netloc axi_dma_0_M_AXIS_MM2S 1 1 7 390 400 NJ 400 NJ 400 NJ 400 1730J 450 2050J 460 2400
-preplace netloc axi_dma_0_M_AXI_MM2S 1 3 5 860 220 NJ 220 NJ 220 NJ 220 2400
-preplace netloc axi_dma_0_M_AXI_S2MM 1 3 5 870 210 NJ 210 NJ 210 NJ 210 2410
+preplace inst gray_converter_0 -pg 1 -lvl 2 -x 520 -y 480 -defaultsOSRD
+preplace inst sobel_wrapper_0 -pg 1 -lvl 3 -x 770 -y 500 -defaultsOSRD
+preplace inst nms_wrapper_0 -pg 1 -lvl 4 -x 1060 -y 510 -defaultsOSRD
+preplace inst hys_wrapper_0 -pg 1 -lvl 5 -x 1490 -y 520 -defaultsOSRD
+preplace inst hough_wrapper_0 -pg 1 -lvl 7 -x 2430 -y 600 -defaultsOSRD
+preplace inst axis_broadcaster_0 -pg 1 -lvl 6 -x 1990 -y 630 -defaultsOSRD
+preplace netloc proc_sys_reset_0_interconnect_aresetn 1 1 5 370J 390 NJ 390 900 390 NJ 390 NJ
+preplace netloc proc_sys_reset_0_peripheral_aresetn 1 1 6 400 400 650 410 900 430 1190 440 1790 450 2270
+preplace netloc zynq_ultra_ps_e_0_pl_clk0 1 0 7 20 500 390 560 660 420 910 190 1200 30 1810 290 2240
+preplace netloc zynq_ultra_ps_e_0_pl_resetn0 1 0 6 30 600 NJ 600 NJ 600 NJ 600 NJ 600 1780
+preplace netloc axi_dma_0_M_AXIS_MM2S 1 1 7 410 380 NJ 380 NJ 380 NJ 380 1800J 460 NJ 460 2590
+preplace netloc axi_dma_0_M_AXI_MM2S 1 3 5 920 210 NJ 210 NJ 210 NJ 210 2590
+preplace netloc axi_dma_0_M_AXI_S2MM 1 3 5 930 180 1190J 20 NJ 20 NJ 20 2600
+preplace netloc axis_broadcaster_0_M00_AXIS 1 6 1 N 570
+preplace netloc axis_broadcaster_0_M01_AXIS 1 6 1 2260 310n
 preplace netloc gray_converter_0_m_axis 1 2 1 N 480
+preplace netloc hys_wrapper_0_m_axis 1 5 1 1800 510n
 preplace netloc nms_wrapper_0_m_axis 1 4 1 N 500
-preplace netloc smartconnect_ctrl_M00_AXI 1 6 1 2030 290n
+preplace netloc smartconnect_ctrl_M00_AXI 1 6 1 2250 290n
+preplace netloc smartconnect_ctrl_M01_AXI 1 6 1 2160 380n
 preplace netloc smartconnect_data_M00_AXI 1 4 1 N 90
 preplace netloc sobel_wrapper_0_m_axis 1 3 1 N 490
-preplace netloc zynq_ultra_ps_e_0_M_AXI_HPM0_FPD 1 5 1 1730 100n
-preplace netloc hys_wrapper_0_m_axis 1 5 1 N 510
-preplace netloc axis_broadcaster_0_M00_AXIS 1 6 1 N 520
-preplace netloc axis_broadcaster_0_M01_AXIS 1 6 1 2040 310n
-preplace netloc smartconnect_ctrl_M01_AXI 1 6 1 2060 380n
-levelinfo -pg 1 0 200 500 730 1000 1420 1880 2240 2430
-pagesize -pg 1 -db -bbox -sgen 0 0 2430 640
+preplace netloc zynq_ultra_ps_e_0_M_AXI_HPM0_FPD 1 5 1 1820 100n
+levelinfo -pg 1 0 200 520 770 1060 1490 1990 2430 2620
+pagesize -pg 1 -db -bbox -sgen 0 0 2620 760
 "
 }
 

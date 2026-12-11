@@ -34,24 +34,24 @@ module thr_otsu #(
 
     /* Threshold output (carried on m_axis_tuser[11:1] to double_threshold) */
     output logic              thr_valid,    // status flag: 1 if last scan found a valid threshold
-    output logic [THR_W-1:0]  t_high_next   // has_best ? {best_t, 1'b0} : T_INIT
+    output logic [THR_W-1:0]  t_high_next   // update has best when new value or keep unchange
   );
 
   localparam logic [THR_W-1:0] T_INIT_VAL = THR_W'(T_INIT);
 
   typedef enum logic [3:0] {
-    IDLE      = 4'd0,   // waiting for scan_start
-    FETCH     = 4'd1,   // scan_ready = 1; register bin_idx/bin_cnt (or jump to DONE on bin_last)
-    CHECK     = 4'd2,   // compute n0_next, n1_next, cand_valid from FFs; launch cur_t * cur_cnt (MREG)
-    MUL_S0    = 4'd3,   // register term_s0 (PREG)
-    ACC_S0    = 4'd4,   // s0 <= s0 + term_s0; launch P1, P2, DEN in parallel
-    P1_P2_DEN = 4'd5,   // wait 3 mul_chunk: p1=S*N0, p2=N*S0, den=N0*N1 (all K=2 -> same done cycle)
-    SUB_D     = 4'd6,   // d = p1 - p2 (48-bit); launch NUM = d*d
-    CALC_NUM  = 4'd7,   // wait mul0: num = d*d; launch LHS, RHS if has_best
-    CALC_CMP  = 4'd8,   // wait mul0 & mul1: lhs = num*best_den, rhs = best_num*den (both K=12)
-    CMP_UPD   = 4'd9,   // strict lhs > rhs (tie="first"), update best
-    DONE      = 4'd10   // publish t_high_next and thr_valid
-  } state_t;
+            IDLE      = 4'd0,   // waiting for scan_start
+            FETCH     = 4'd1,   // scan_ready = 1; register bin_idx/bin_cnt (or jump to DONE on bin_last)
+            CHECK     = 4'd2,   // compute n0_next, n1_next, cand_valid from FFs; launch cur_t * cur_cnt (MREG)
+            MUL_S0    = 4'd3,   // register term_s0 (PREG)
+            ACC_S0    = 4'd4,   // s0 <= s0 + term_s0; launch P1, P2, DEN in parallel
+            P1_P2_DEN = 4'd5,   // wait 3 mul_chunk: p1=S*N0, p2=N*S0, den=N0*N1 (all K=2 -> same done cycle)
+            SUB_D     = 4'd6,   // d = p1 - p2 (48-bit); launch NUM = d*d
+            CALC_NUM  = 4'd7,   // wait mul0: num = d*d; launch LHS, RHS if has_best
+            CALC_CMP  = 4'd8,   // wait mul0 & mul1: lhs = num*best_den, rhs = best_num*den (both K=12)
+            CMP_UPD   = 4'd9,   // strict lhs > rhs (tie="first"), update best
+            DONE      = 4'd10   // publish t_high_next and thr_valid
+          } state_t;
 
   // ---- Control registers (with async reset) ----
   state_t cur_state, next_state;
@@ -95,46 +95,58 @@ module thr_otsu #(
   logic [143:0] mul0_res,   mul1_res,   mul2_res;
 
   mul_chunk u_mul0 (
-    .aclk      (aclk),
-    .aresetn   (aresetn),
-    .mul_start (mul0_start),
-    .op_a      (mul0_a),
-    .op_b      (mul0_b),
-    .n_a_m1    (mul0_na),
-    .n_b_m1    (mul0_nb),
-    .mul_done  (mul0_done),
-    .mul_res   (mul0_res)
-  );
+              .aclk      (aclk),
+              .aresetn   (aresetn),
+              .mul_start (mul0_start),
+              .op_a      (mul0_a),
+              .op_b      (mul0_b),
+              .n_a_m1    (mul0_na),
+              .n_b_m1    (mul0_nb),
+              .mul_done  (mul0_done),
+              .mul_res   (mul0_res)
+            );
 
   mul_chunk u_mul1 (
-    .aclk      (aclk),
-    .aresetn   (aresetn),
-    .mul_start (mul1_start),
-    .op_a      (mul1_a),
-    .op_b      (mul1_b),
-    .n_a_m1    (mul1_na),
-    .n_b_m1    (mul1_nb),
-    .mul_done  (mul1_done),
-    .mul_res   (mul1_res)
-  );
+              .aclk      (aclk),
+              .aresetn   (aresetn),
+              .mul_start (mul1_start),
+              .op_a      (mul1_a),
+              .op_b      (mul1_b),
+              .n_a_m1    (mul1_na),
+              .n_b_m1    (mul1_nb),
+              .mul_done  (mul1_done),
+              .mul_res   (mul1_res)
+            );
 
   mul_chunk u_mul2 (
-    .aclk      (aclk),
-    .aresetn   (aresetn),
-    .mul_start (mul2_start),
-    .op_a      (mul2_a),
-    .op_b      (mul2_b),
-    .n_a_m1    (mul2_na),
-    .n_b_m1    (mul2_nb),
-    .mul_done  (mul2_done),
-    .mul_res   (mul2_res)
-  );
+              .aclk      (aclk),
+              .aresetn   (aresetn),
+              .mul_start (mul2_start),
+              .op_a      (mul2_a),
+              .op_b      (mul2_b),
+              .n_a_m1    (mul2_na),
+              .n_b_m1    (mul2_nb),
+              .mul_done  (mul2_done),
+              .mul_res   (mul2_res)
+            );
 
   // ---- Multiplier operand mux ----
   always_comb begin : mul_ctrl
-    mul0_start = 1'b0; mul0_a = '0; mul0_b = '0; mul0_na = 2'd0; mul0_nb = 2'd0;
-    mul1_start = 1'b0; mul1_a = '0; mul1_b = '0; mul1_na = 2'd0; mul1_nb = 2'd0;
-    mul2_start = 1'b0; mul2_a = '0; mul2_b = '0; mul2_na = 2'd0; mul2_nb = 2'd0;
+    mul0_start = 1'b0;
+    mul0_a = '0;
+    mul0_b = '0;
+    mul0_na = 2'd0;
+    mul0_nb = 2'd0;
+    mul1_start = 1'b0;
+    mul1_a = '0;
+    mul1_b = '0;
+    mul1_na = 2'd0;
+    mul1_nb = 2'd0;
+    mul2_start = 1'b0;
+    mul2_a = '0;
+    mul2_b = '0;
+    mul2_na = 2'd0;
+    mul2_nb = 2'd0;
 
     case (cur_state)
       ACC_S0: begin
@@ -184,7 +196,8 @@ module thr_otsu #(
         end
       end
 
-      default: ;
+      default:
+        ;
     endcase
   end
 
@@ -267,10 +280,12 @@ module thr_otsu #(
 
         DONE: begin
           thr_valid   <= has_best;
-          t_high_next <= has_best ? {best_t, 1'b0} : T_INIT_VAL;
+          if (has_best)
+            t_high_next <= {best_t, 1'b0};
         end
 
-        default: ;
+        default:
+          ;
       endcase
     end
   end
@@ -347,7 +362,8 @@ module thr_otsu #(
         end
       end
 
-      default: ;
+      default:
+        ;
     endcase
   end
 

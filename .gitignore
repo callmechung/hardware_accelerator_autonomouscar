@@ -14,9 +14,22 @@ build/
 ~$*
 *.tmp
 fpga_ip/ref/
-fpga_ip/board/data/, fpga_ip/board/overlays/, fpga_ip/board.zip, fpga_ip/board/results/, fpga_ip/board/results.zip
-fpga_ip/board/data/
-fpga_ip/board/overlays/
-fpga_ip/board/results/
-fpga_ip/board/results.zip
-fpga_ip/board.zip
+
+# board folders: data, overlays, results, images (kept on Drive); keep only code in fpga_ip/board/
+fpga_ip/board/*
+!fpga_ip/board/*.ipynb
+!fpga_ip/board/*.py
+fpga_ip/board_demo/
+fpga_ip/board_batch/
+fpga_ip/*.zip
+
+# DPU: generated files (rebuild with quantize_fsnet.py / vai_c_xir)
+fpga_ip/dpu/_dl/
+fpga_ip/dpu/compiled/
+fpga_ip/dpu/quantize_result/
+fpga_ip/dpu/*.npz
+fpga_ip/dpu/*.npy
+fpga_ip/dpu/*_metrics.json
+
+# images made by tools (contact sheets, previews)
+fpga_ip/tools/**/*.jpg
