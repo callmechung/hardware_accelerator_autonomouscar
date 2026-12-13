@@ -51,24 +51,24 @@ def run():
     assert base['status'] == 'both' and r['status'] == 'both', (base['status'], r['status'])
     assert r['src_left'] == 'hough' and r['src_right'] == 'hough' and not r['changed'], r
     assert abs(r['lane_center_bot'] - base['lane_center_bot']) < 1e-6
-    print(f"A khop AI: giu Hough, offset {r['offset_px']:+.1f}px, conf {r['confidence']:.2f}")
+    print(f"A matches AI: keep Hough, offset {r['offset_px']:+.1f}px, conf {r['confidence']:.2f}")
 
     # B. vet nut/rao gia manh gan tam: lane_post chon sai, AI sua
     fake = peak(560.0, 640.0, 450)
     pk = pad(peaks_good + [fake])
     base = lp.detect_ego_lane(pk, LC)
     r = fl.fuse_frame(pk, ai, cfg, LC, base=base)
-    print(f"B duong gia: lane_post width {base['lane_width_bot']:.0f}px offset {base['offset_px']:+.0f}  ->  fusion width {r['lane_width_bot']:.0f}px offset {r['offset_px']:+.0f}, nguon {r['src_left']}/{r['src_right']}")
+    print(f"B virtual line: lane_post width {base['lane_width_bot']:.0f}px offset {base['offset_px']:+.0f}  ->  fused width {r['lane_width_bot']:.0f}px offset {r['offset_px']:+.0f}, source {r['src_left']}/{r['src_right']}")
     true_w = R_TRUE[0] - L_TRUE[0]
     assert abs(r['lane_width_bot'] - true_w) < 40, r['lane_width_bot']
-    assert abs(base['lane_width_bot'] - true_w) > 100, 'tinh huong kiem thu khong lam lane_post sai: doi duong gia'
+    assert abs(base['lane_width_bot'] - true_w) > 100, 'test scenario does not break lane_post: change the virtual line'
     assert r['changed'] and r['src_left'] == 'hough_alt'
 
     # C. thieu ben phai: Hough chi con ben trai -> AI cho ben phai
     pk = pad([peak(*L_TRUE, 300)])
     base = lp.detect_ego_lane(pk, LC)
     r = fl.fuse_frame(pk, ai, cfg, LC, base=base)
-    print(f"C thieu ben phai: lane_post {base['status']} -> fusion {r['status']} nguon {r['src_left']}/{r['src_right']}, "
+    print(f"C missing right side: lane_post {base['status']} -> fused {r['status']} source {r['src_left']}/{r['src_right']}, "
           f"width {r['lane_width_bot']:.0f}, conf {r['confidence']:.2f}")
     assert base['status'] == 'left_only' and r['status'] == 'both' and r['src_right'] == 'ai'
     assert abs(r['lane_width_bot'] - true_w) < 80 and r['confidence'] <= cfg.ai_conf_cap + 1e-9
@@ -76,7 +76,7 @@ def run():
     # D. khong co duong nao: Hough lost, AI thay lan -> ca hai ben ao
     base = lp.detect_ego_lane(pad([]), LC)
     r = fl.fuse_frame(pad([]), ai, cfg, LC, base=base)
-    print(f"D Hough mat het: lane_post {base['status']} -> fusion {r['status']} nguon {r['src_left']}/{r['src_right']}, conf {r['confidence']:.2f}")
+    print(f"D Hough lost: lane_post {base['status']} -> fused {r['status']} source {r['src_left']}/{r['src_right']}, conf {r['confidence']:.2f}")
     assert base['status'] == 'lost' and r['status'] == 'both' and r['src_left'] == 'ai' and r['src_right'] == 'ai'
 
     # E. AI khong thay lan (toan nen): ket qua = lane_post
@@ -87,14 +87,14 @@ def run():
     assert not r['ai_ok'] and r['status'] == base['status'] and r['lane_center_bot'] == base['lane_center_bot']
     r2 = fl.fuse_frame(pk, None, cfg, LC, base=base)
     assert not r2['fused'] and r2['lane_center_bot'] == base['lane_center_bot']
-    print("E AI khong thay lan / khong co AI: giu nguyen lane_post")
+    print("E AI sees no lane / no AI: keep lane_post")
 
     # F. vat can trong lan (xe truoc)
     ai_o = fl.AIMask(make_pred(L_TRUE, R_TRUE, obstacle=(560, 740, 450, 560)))
     r = fl.fuse_frame(pad(peaks_good), ai_o, cfg, LC)
     assert r['obstacle_in_lane'] and r['status'] == 'both', (r['obstacle_in_lane'], r['status'])
     assert not fl.fuse_frame(pad(peaks_good), ai, cfg, LC)['obstacle_in_lane']
-    print("F vat can trong lan: bao dung")
+    print("F obstacle in lane: flagged correctly")
 
     # G. mat na chi co dai hang (cat tu hau xu ly nhanh) cho cung ket qua voi mat na day du
     row0 = int(round(cfg.band_top / fl.SY)) - 2
@@ -102,22 +102,22 @@ def run():
     pk = pad(peaks_good + [fake])
     a = fl.fuse_frame(pk, ai, cfg, LC); b = fl.fuse_frame(pk, ai_b, cfg, LC)
     assert abs(a['lane_center_bot'] - b['lane_center_bot']) < 1e-6 and a['src_left'] == b['src_left']
-    print("G mat na dai hang == mat na day du")
+    print("G band mask == full mask")
 
     # H. FusedTracker chay nhieu khung, khong loi
     tr = fl.FusedTracker(cfg=LC)
     for k in range(10):
         res = tr.update(pk, ai)
     assert res['status'] == 'both'
-    print(f"H tracker 10 khung: {res['status']} off {res['offset_px']:+.1f} conf {res['confidence']:.2f}")
+    print(f"H tracker, 10 frames: {res['status']} off {res['offset_px']:+.1f} conf {res['confidence']:.2f}")
 
     # I. toc do
     import time
     t = time.perf_counter()
     for _ in range(200):
         fl.fuse_frame(pk, ai, cfg, LC)
-    print(f"I thoi gian fuse_frame (PC): {(time.perf_counter() - t) / 200 * 1e3:.2f} ms/khung")
-    print('TAT CA DAT')
+    print(f"I fuse_frame time (PC): {(time.perf_counter() - t) / 200 * 1e3:.2f} ms/frame")
+    print('ALL PASSED')
 
 
 if __name__ == '__main__':
