@@ -53,7 +53,7 @@ def preprocess_fast(bgr, lut, resize='pil'):
     elif bgr.shape[:2] == (320, 640):
         small = bgr
     else:
-        raise ValueError(f'khung {bgr.shape[1]}x{bgr.shape[0]}: can 1280x720 hoac 640x320')
+        raise ValueError(f'frame {bgr.shape[1]}x{bgr.shape[0]}: expected 1280x720 or 640x320')
     q = cv2.LUT(small, lut)                                            # BGR int8
     return np.ascontiguousarray(q[:, :, ::-1])                          # -> RGB
 

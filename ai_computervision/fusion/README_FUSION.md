@@ -25,7 +25,7 @@ thiếu một bên thì lấy biên FSNet làm "đường ảo". Không đổi R
 | `test_fuse.py`, `test_dpu_fast.py` | kiểm thử trên PC, không cần board |
 
 ## Quy trình ngày mai (TV2 trên board)
-1. Chép cả thư mục này vào PC có `board_batch/` (hoặc vào board). Chạy kiểm thử: `python test_fuse.py` và `python test_dpu_fast.py` → phải in `TAT CA DAT`.
+1. Chép cả thư mục này vào PC có `board_batch/` (hoặc vào board). Chạy kiểm thử: `python test_fuse.py` và `python test_dpu_fast.py` → phải in `ALL PASSED`.
 2. Trên board, như cũ: `make_batch.py` → `batch_board.run_pl(n)` → `batch_board.run_dpu(n)` (**cuối cùng**) → `zip_results()`.
    Dùng đúng cùng `list.txt` cho cả hai bước (chỉ số k của `batch_pl.npz` phải khớp `dpu_pred/{k:05d}.png`).
 3. Giải nén kết quả vào `board_batch/` rồi chạy:
