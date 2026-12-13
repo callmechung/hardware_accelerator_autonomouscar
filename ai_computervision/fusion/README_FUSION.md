@@ -15,6 +15,10 @@ thiếu một bên thì lấy biên FSNet làm "đường ảo". Không đổi R
 5. Mọi con số tốc độ trong gói này đo trên PC. Số trên A53 phải đo lại.
 6. Kết quả vẫn là **pixel**, chưa phải cm. TV3 cần cm → còn thiếu hiệu chuẩn camera / homography.
 
+## Đánh giá có nhãn trên board (mới)
+Xem `HUONG_DAN_DANH_GIA.md`: `export_labeled_test.py` (Colab, 408 ảnh test gốc 1280x720 + nhãn) -> `make_eval_pack.py` (laptop, ra `eval_pack.zip`)
+-> `run_eval.ipynb` trên board (Hough/6C -> DPU -> `eval_fusion.py`) -> `results_report.zip` (mIoU, IoU làn ego, sai số tâm, thời gian, công suất, ảnh, biểu đồ).
+
 ## Các file
 | File | Việc |
 |---|---|
