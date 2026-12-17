@@ -1,0 +1,1009 @@
+% ============================================================================
+% Steering_Thesis.tex
+% Editable LaTeX transcription of Steering_report.pdf, reorganized into the
+% approved HCMUT review structure (Chapters 2, 3 and 5).
+%
+% USAGE A -- use this file as the draft of the six thesis chapters:
+%   1. Put Steering_Thesis.tex and the ORIGINAL Steering_report.pdf next to main.tex.
+%   2. In main.tex, after \begin{document}, replace the six chapter \input lines
+%      with \input{Steering_Thesis}.
+%   3. To print the four original references, replace the sample template
+%      bibliography commands with \SteeringReferences (see end of this file).
+%   If hyperref reports duplicate destinations, add \PassOptionsToPackage{hypertexnames=false}{hyperref}
+%   before \documentclass in main.tex.
+%   4. Compile with pdfLaTeX (twice, so the table of contents updates).
+%
+% USAGE B -- integrate into an existing report without duplicating chapters:
+%   In main.tex, after \begin{document} and before the chapter files:
+%       \def\SteeringDefinitionsOnly{}
+%       \input{Steering_Thesis}
+%   In 2.1 Core Concepts and Technologies: \SteeringTheory
+%   In 3.3 Detailed Component Design:      \SteeringDesign
+%   In 5.1 Experimental Setup and Datasets: \SteeringEvaluationSetup
+%   In 5.2 Quantitative Results and Analysis: \SteeringEvaluationResults
+%   At the end (if using original references): \SteeringReferences
+%
+% The HCMUT class already loads graphicx, amsmath, amssymb, tabularx,
+% booktabs and hyperref. No additional packages or shell-escape needed.
+%
+% All prose, display/inline mathematics, parameter tables, captions and
+% references are native LaTeX. ONLY the 14 original illustrations are
+% included as cropped PDF vector artwork; the original PDF must remain
+% available. Change \SteeringSourcePDF if it is stored in graphics/.
+%
+% Original equation tags (1)--(22), intentionally missing (4), source
+% figure/table numbers, and textual source cross-references are preserved.
+% The source's lower-level headings are unnumbered subsubsections in the
+% new thesis hierarchy. References to earlier source chapters/sections in
+% the existing prose still use their source numbers; do not treat them as
+% final thesis cross-references. No new controller or experimental result.
+% ============================================================================
+
+\providecommand{\SteeringSourcePDF}{Steering_report.pdf}
+
+% Graphic arguments: physical PDF page, bottom/top viewport in bp, fraction
+% of line width, original figure number and original editable caption.
+\newcommand{\SteeringFigure}[6]{%
+  \par\medskip
+  \noindent\begin{minipage}{\linewidth}
+    \centering
+    \includegraphics[page=#1,viewport=67.5 #2 528.5 #3,clip,width=#4\linewidth]{\SteeringSourcePDF}\par
+    \smallskip
+    {\small\textbf{Figure #5:} #6\par}
+    \phantomsection
+    \addcontentsline{lof}{figure}{\protect\numberline{#5}#6}
+  \end{minipage}\par\medskip
+}
+\newcommand{\SteeringTableCaption}[2]{%
+  \par\smallskip
+  {\small\textbf{Table #1:} #2\par}
+  \phantomsection
+  \addcontentsline{lot}{table}{\protect\numberline{#1}#2}
+}
+
+% Original report scope (optional; source cover text, editable):
+\newcommand{\SteeringOriginalScope}{%
+  This English report expands the supplied handwritten steering calculations and includes a numerical parameter study. The original notation, derivation sequence and numbered equations are retained. Standard mathematical principles are explained at their point of use; no additional steering controller, physical experimental data or planning method is introduced.
+
+  This revision also includes Section 6.8: velocity-dependent steering angle and command bounding, with two illustrative plots and a numerical verification of the modeled constraints.
+
+  \textit{Source: User-supplied Freeform board, Steering (IMG\_0078.jpeg). Detailed revision of Steering Control Report -- Handwritten Only.}
+}
+
+
+% ========================================================================
+\newcommand{\SteeringTheory}{%
+
+\subsection{Ackermann Steering Geometry}
+\label{sec:steering-ackermann}
+
+\subsubsection*{Circular motion}
+The handwritten derivation uses the instantaneous rotation of the vehicle as the starting point. In ideal rolling motion the vehicle has a common instantaneous turning center, which lies on the extension of the rear axle. The distance from this center to a selected point determines its instantaneous turning radius.
+
+\textbf{Mathematical principle: Circular arc length and angular velocity.} For a point moving on a circle of fixed radius \(R\), the arc length is \(R\theta\), where \(\theta\) is the swept angle in radians. Differentiation with respect to time gives the tangential velocity \(R d\theta /dt\). At an instant of planar rigid-body rotation the same tangential relation applies using the instantaneous radius.
+
+Let \(\omega = d\theta /dt\) represent the angular velocity. The relation used in the handwritten derivation is
+
+\begin{equation}
+v=\omega R,\qquad \omega=\frac{v}{R}.
+\tag{1}\label{eq:steering-original-1}
+\end{equation}
+For the positive-turn configuration in the sketch, \(v\) is the tangential speed and \(\omega\) is positive. A speed is measured along the tangent to a circle, whereas \(R\) is measured along the radius, perpendicular to the velocity. All radius calculations in the next section initially follow that positive-turn sketch.
+
+\subsubsection*{Ackermann relationship between radius and steering}
+The equivalent steering angle \(\gamma\) is the angle between the longitudinal body axis and the velocity direction at the front axle midpoint. The geometric premise of Ackermann steering is that the rolling directions of the wheels are consistent with rotation around a common center. The rear wheels are aligned with the body; consequently the line from the turning center to \(O\) is perpendicular to \(OA\).
+
+\textbf{Mathematical principle: Right-triangle trigonometry.} The tangent of an acute angle equals the opposite side divided by the adjacent side. Since the velocity at \(A\) is perpendicular to the radius to \(A\), the angle between the radius to \(A\) and the rear axle extension equals the steering angle \(\gamma\). The opposite and adjacent sides of this triangle are \(L\) and \(R_{O}\), respectively.
+
+\begin{equation}
+\tan\gamma=\frac{L}{R_O}\quad\Longleftrightarrow\quad R_O=\frac{L}{\tan\gamma}.
+\tag{2}\label{eq:steering-original-2}
+\end{equation}
+For the same wheelbase, a larger positive steering angle gives a smaller turning radius. When the steering angle tends to zero, the turning radius tends to infinity and the motion approaches a straight line. Equation (2) is therefore a relation for a nonzero turn, not an instruction to divide by zero at straight motion.
+
+\subsubsection*{Common angular velocity of a rigid body}
+The body of the vehicle is treated as rigid, meaning that the distances and relative orientations between its fixed points do not change. When the body rotates, every point undergoes the same angular displacement over the same time interval. Thus, the angular velocity is common to all vehicle points:
+
+\begin{equation}
+\omega_O=\omega_I=\omega_{\mathrm{point}}.
+\tag{3}\label{eq:steering-original-3}
+\end{equation}
+The common angular velocity should not be confused with the wheel rotation rate around the wheel axle or the tangential speed of a reference point. Equation (1) shows that two points with the same body angular velocity but different radii have different tangential speeds. This is the reason why the measured velocity at \(O\) cannot simply be assigned to point \(I\) during a turn.
+
+\subsubsection*{Turning radius at point I}
+\textbf{Mathematical principle: Pythagorean theorem.} In a right triangle, the square of the hypotenuse is the sum of the squares of the two perpendicular sides. Here \(R_{O}\) is perpendicular to \(OI = l_{I}\), because the instantaneous center lies on the rear axle extension. The hypotenuse of the triangle is \(R_{I}\).
+
+Applying the theorem gives
+
+\[
+\begin{aligned}
+R_I^2&=R_O^2+l_I^2\\ &=\left(\frac{L}{\tan\gamma}\right)^2+l_I^2.
+\end{aligned}
+\]
+The first step is a geometric relation, whereas the second step substitutes the Ackermann relationship (2). To express the result in a form that can be divided by \(R_{O}\), factor out the square of \(L/ \tan \gamma\):
+
+\[
+\begin{aligned}
+R_I^2&=\left(\frac{L}{\tan\gamma}\right)^2\left[1+\frac{l_I^2}{(L/\tan\gamma)^2}\right]\\ &=\left(\frac{L}{\tan\gamma}\right)^2\left[1+\left(\frac{l_I}{L}\tan\gamma\right)^2\right].
+\end{aligned}
+\]
+Taking the positive square root for the turn drawn in the source leads to
+
+\begin{equation}
+R_I=\frac{L}{\tan\gamma}\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.
+\tag{5}\label{eq:steering-original-5}
+\end{equation}
+The factor under the square root is dimensionless: \(l_{I}\) and \(L\) are both lengths and the tangent of an angle is dimensionless. Therefore the result has the required unit of length. Also, \(R_{I} > R_{O}\) for \(l_{I} >\) 0, consistent with point \(I\) being further away from the turning center.
+
+\textbf{Scope / transcription note.} The handwritten sequence jumps from (3) to (5). No equation (4) is invented. Equations (2) and (5) use the positive-turn radius convention of the source. If radius means a nonnegative distance for both turning directions, use \(| \tan \gamma |\) in the denominator; the later speed ratio is unchanged.
+
+
+
+\subsection{Taylor and Maclaurin Series}
+\label{sec:steering-taylor}
+
+The exact relationships obtained in Chapter 5 include tangent, inverse tangent and square-root functions. These nonlinear functions accurately describe the ideal geometry, but the handwritten notes seek a simpler mathematical description around the straight-driving condition \(\gamma=0\). A polynomial approximation is useful here because its coefficients can be related directly to the geometry of the vehicle and to the steering conversion coefficient introduced later.
+
+\textbf{Mathematical principle: Taylor's theorem.} A sufficiently differentiable function can be represented near a chosen expansion point by a polynomial whose coefficients depend on the derivatives at that point, together with a remainder. Matching the function value and its successive derivatives at the expansion point makes the polynomial locally approximate the original function.
+
+The third-degree Taylor polynomial written in the notes is
+
+\[
+\begin{aligned}
+f(x)\approx f(a)&+f'(a)(x-a)+\frac{f''(a)}{2!}(x-a)^2\\ &+\frac{f'''(a)}{3!}(x-a)^3.
+\end{aligned}
+\]
+Here \(a\) is the expansion point, \(f^{(n)} ( a\)) is the \(n\)th derivative at that point and \(n\)! is the factorial. The constant term matches the function value; the first-order term matches its local slope; higher terms describe how the slope and curvature vary. This representation is an approximation when the higher-order remainder is omitted.
+
+\textbf{Mathematical principle: Maclaurin series.} The Maclaurin series is the special case of Taylor expansion with expansion point \(a\) = 0. It is appropriate for the present problem because zero steering angle represents straight motion.
+
+Substituting \(a\) = 0 gives
+
+\[
+f(x)\approx f(0)+f'(0)x+\frac{f''(0)}{2!}x^2+\frac{f'''(0)}{3!}x^3.
+\]
+The order of an approximation is the highest retained power of the expansion variable. Throughout the following derivation, angles must be expressed in radians. A Taylor approximation is local; its accuracy cannot be assumed for every possible steering angle.
+
+\subsubsection*{First-order approximation of the tangent}
+Let \(f(x)=\tan x\). Its value and first derivative at the origin are
+
+\[
+f(0)=0,\quad f'(x)=\sec^2x,\quad f'(0)=1.
+\]
+The first-order Maclaurin polynomial is therefore 0 + 1 \(\cdot x\), giving
+
+\[
+\tan x\approx x.
+\]
+The tangent function is odd, meaning that \(\tan(-x)=-\tan x\). Consequently its expansion about zero contains only odd powers, and the first omitted power is cubic: \(\tan x=x+O(x^3)\). The notation \(O(x^3)\) describes the order of the remainder near zero; it is not an independently selected numerical correction coefficient.
+
+\SteeringFigure{10}{565.890}{711.890}{0.86}{6.1}{The tangent function and its first-order Maclaurin approximation, redrawn from the conceptual sketch. The curves coincide at the origin and have the same slope there.}
+\subsubsection*{First-order approximation of the square root}
+The second example in the notes is \(f(x)=\sqrt{1+x}=(1+x)^{1/2}\). Applying the power rule and chain rule gives
+
+\[
+f'(x)=\frac{1}{2}(1+x)^{-1/2}.
+\]
+Evaluating these expressions at the expansion point gives
+
+\[
+f(0)=1,\qquad f'(0)=\frac12.
+\]
+The first-order Maclaurin polynomial becomes
+
+\[
+\sqrt{1+x}\approx 1+\frac{x}{2}.
+\]
+The constant term is one because the square root at zero is one. The factor \(1/2\) is obtained from the derivative rather than introduced as an empirical coefficient. For small \(x\), the omitted remainder is \(O(x^2)\). This distinction is important in the velocity derivation, where the input to the square root is itself proportional to the square of the steering angle.
+
+
+}
+
+% ========================================================================
+\newcommand{\SteeringDesign}{%
+
+\subsection{Vehicle Geometry}
+\label{sec:steering-geometry}
+
+The steering calculation begins with the geometry of the vehicle rather than with the steering command itself. When the front wheels turn, the vehicle changes its orientation and follows a curved path. To describe this motion, a reference point must be chosen: different locations on a rigid vehicle have different velocities during a turn even though they belong to the same body.
+
+The handwritten model uses three points along the longitudinal centerline: \(O\), the midpoint of the rear axle; \(A\), the midpoint of the front axle; and \(I\), the point midway between these axles. The distance \(OA = L\) is the wheelbase. The distance \(OI = l_{I}\) determines where the position used in the mathematical model is located relative to the rear axle. In the midpoint configuration \(l_I=L/2\). The symbol \(I\) denotes the geometric midpoint, not necessarily the center of mass.
+
+\SteeringFigure{3}{407.890}{543.890}{0.86}{2.1}{Reference points and instantaneous turning geometry, redrawn using the handwritten symbols. Wheel outlines are schematic; the angle \(\gamma\) refers to the equivalent front-axle direction.}
+\subsubsection*{Notation and role of the reference points}
+The rear axle reference is particularly useful because the ideal rear wheels are aligned with the body. The midpoint \(I\) is the reference for the position equations and the avoidance path. The front axle midpoint \(A\) supplies the geometric direction associated with the steering angle. The calculations relate these locations without treating their velocities as identical.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Symbol} & \textbf{Meaning in this report} \\
+\midrule
+\(O,I,A\) & Rear axle midpoint, vehicle midpoint and front axle midpoint \\
+\(L,l_I\) & Wheelbase and distance from \(O\) to \(I\) (m) \\
+\(R_O,R_I,R_A\) & Instantaneous turning radii at the respective points (m) \\
+\(\gamma,\psi,\beta\) & Equivalent steering angle, yaw angle and relative velocity direction angle (rad) \\
+\(v_O,v_I\) & Speed at the rear axle midpoint and vehicle midpoint (m/s) \\
+\(\omega\) & Angular velocity of the rigid vehicle (rad/s) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+
+\subsection{Coordinate Reference and Motion Variables}
+\label{sec:steering-coordinates}
+
+\subsubsection*{Position and orientation}
+The position variables \(x ( t\)) and \(y ( t\)) in the original motion equations refer to point \(I\). A stationary Cartesian coordinate system provides the axes relative to which this position is described. The body axis, by contrast, rotates as the vehicle turns. Its orientation relative to the positive stationary \(x\)-axis is the yaw angle \(\psi ( t\)).
+
+The direction of the velocity vector at \(I\) is not generally the same as the direction of the vehicle centerline. During a turn, the velocity is tangent to the instantaneous circular motion at that point. The angle between the body direction and the velocity of \(I\) is denoted by \(\beta ( t\)). Therefore the direction of this velocity relative to the stationary \(x\)-axis is \(\psi ( t ) + \beta ( t\)).
+
+\SteeringFigure{4}{392.890}{530.890}{0.86}{3.1}{Yaw and velocity direction at the selected reference point. The directions are illustrative; \(\beta\) and \(\gamma\) follow the geometric relationship derived later.}
+\subsubsection*{Projection of the velocity vector}
+\textbf{Mathematical principle: Cartesian vector projection.} For a vector of magnitude \(v\) making an angle \(\theta\) with the positive horizontal axis, its horizontal and vertical components are \(v \cos \theta\) and \(v \sin \theta\). These expressions follow from the definitions of cosine and sine as the adjacent and opposite sides of a right triangle divided by its hypotenuse.
+
+The velocity vector is the time derivative of the position vector. Applying the projection principle to the velocity at \(I\), with magnitude \(v_{I} ( t\)) and direction \(\psi ( t ) + \beta ( t\)), gives the two starting equations of the handwritten model:
+
+\[
+\begin{aligned}
+\dot{x}&=v_I(t)\cos\bigl(\psi(t)+\beta(t)\bigr),\\ \dot{y}&=v_I(t)\sin\bigl(\psi(t)+\beta(t)\bigr).
+\end{aligned}
+\]
+The dot denotes differentiation with respect to time, so \(\dot{x}\) and \(\dot{y}\) have units of m/s. These are not two independently commanded velocities; they are components of the same velocity vector. The remaining problem is to express \(v_{I}\) and \(\beta\) in terms of the available rear-axle velocity and steering angle. This is the purpose of Chapters 4 and 5.
+
+
+
+\subsection{Vehicle Kinematic Modeling}
+\label{sec:steering-kinematics}
+
+\subsubsection*{Velocity at point I}
+The objective is to determine the velocity of the chosen position reference \(I\) from the rear-axle velocity \(v_{O}\). This is necessary because the two points describe different aspects of the same motion: the rear axle supplies the longitudinal reference, while \(I\) supplies the position used later in the path model.
+
+From the circular motion relation (1), the respective angular velocities can be written as \(\omega _{O} = v_{O}/R_{O}\) and \(\omega _{I} = v_{I}/R_{I}\). Equation (3) states that these angular velocities must be equal. Substitution therefore gives
+
+\[
+\begin{aligned}
+\omega_O=\omega_I&\quad\Longleftrightarrow\quad \frac{v_O}{R_O}=\frac{v_I}{R_I}\\ &\quad\Longleftrightarrow\quad v_I=v_O\frac{R_I}{R_O}.
+\end{aligned}
+\]
+The ratio \(R_{I}/R_{O}\) is the geometric conversion factor between the speeds. Substituting (2) and (5) produces
+
+\[
+\begin{aligned}
+v_I&=v_O\frac{\frac{L}{\tan\gamma}\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}}{\frac{L}{\tan\gamma}}\\ &=v_O\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.
+\end{aligned}
+\]
+Hence, the exact speed relationship recorded in the handwritten notes is
+
+\[
+\boxed{v_I=v_O\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.}
+\]
+The cancellation of the common turning-radius factor is significant: the final expression requires only the wheelbase, reference point offset, steering angle and rear axle speed. No explicit turning-center coordinate is needed. For forward motion, the square root is at least one. The speed of \(I\) is therefore at least as large as the speed at \(O\). This does not mean the vehicle has two independent forward velocities; it follows directly from the different radii of two points on a rotating body.
+
+At \(\gamma=0\), the formula gives \(v_{I} = v_{O}\). This is consistent with straight-line motion and remains well defined even though the radius formula in (2) is not defined at zero. The derivation uses forward motion and ideal rolling, as in the original sketch.
+
+\subsubsection*{Velocity direction angle \(\beta\)}
+The velocity at \(I\) is perpendicular to its turning radius. Since the velocity at \(O\) is perpendicular to \(R_{O}\) and lies along the vehicle centerline, the angle between the two velocity directions equals the angle between their two radii. The right triangle with perpendicular sides \(R_{O}\) and \(l_{I}\) therefore gives
+
+\[
+\begin{aligned}
+\tan\beta&=\frac{l_I}{R_O}\\ &=\frac{l_I}{L}\tan\gamma.
+\end{aligned}
+\]
+Applying the inverse tangent gives the relationship used in the notes:
+
+\[
+\boxed{\beta(\gamma)=\arctan\left(\frac{l_I}{L}\tan\gamma\right).}
+\]
+The inverse tangent returns the angle associated with the ratio of the opposite and adjacent sides. For small ordinary steering angles the direction of \(\beta\) agrees with the direction of \(\gamma\). In straight motion both angles are zero. The angle \(\beta\) in this model describes the geometry of the velocity at point \(I\); it does not imply lateral tire slip.
+
+\subsubsection*{Yaw rate}
+The yaw angle \(\psi\) describes the orientation of the body. Its time derivative \(\dot{\psi}\) is the angular velocity \(\omega\) of the vehicle. Substituting the rear-axle radius from (2) into (1) yields
+
+\[
+\begin{aligned}
+\dot{\psi}=\omega&=\frac{v_O}{R_O}\\ &=\frac{v_O}{L/\tan\gamma}\\ &=\frac{v_O}{L}\tan\gamma.
+\end{aligned}
+\]
+\[
+\boxed{\dot{\psi}=\frac{v_O}{L}\tan\gamma.}
+\]
+This form also gives a signed yaw rate when the steering sign distinguishes left and right turns. The yaw rate is proportional to the rear axle velocity for a fixed steering angle. Its value is zero for a stationary vehicle or a zero steering angle under the ideal model.
+
+The three relationships established in this chapter connect the measured or estimated rear axle speed and the steering angle to the midpoint speed, its velocity direction and the change in body orientation. They are the quantities substituted into the position equations in Chapter 6.
+
+
+
+\subsection{Taylor Approximation and Model Compensation}
+\label{sec:steering-compensation}
+
+\subsubsection*{Approximation of midpoint velocity}
+The exact midpoint speed is
+
+\[
+v_I=v_O\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.
+\]
+First, replace the tangent using the small-angle approximation. This gives
+
+\[
+v_I\approx v_O\sqrt{1+\left(\frac{l_I}{L}\gamma\right)^2}.
+\]
+The ratio \(l_{I}/L\) is a constant determined by the reference point location. To isolate the variable part of the expression, define the temporary coefficient used in the notes:
+
+\[
+a=\left(\frac{l_I}{L}\right)^2.
+\]
+Then the square-root term becomes \((1+a\gamma^2)^{1/2}\). The variable in the preceding Maclaurin square-root example is now \(x=a\gamma^2\), so the substitution yields
+
+\[
+\begin{aligned}
+(1+a\gamma^2)^{1/2}&\approx 1+\frac{a\gamma^2}{2},\\ \frac{v_I}{v_O}&\approx 1+\frac{a}{2}\gamma^2\quad(v_O\ne0).
+\end{aligned}
+\]
+Replacing \(a\) with its geometric definition results in the expression recorded in the handwritten calculation:
+
+\begin{equation}
+\boxed{v_I\approx v_O\left(1+\frac{(l_I/L)^2}{2}\gamma^2\right).}
+\tag{7}\label{eq:steering-original-7}
+\end{equation}
+Although the square-root approximation is first order with respect to its own argument, the resulting velocity correction is second order with respect to \(\gamma\). The tangent remainder is cubic; squaring the tangent introduces an error of order \(\gamma ^{4}\). The square-root remainder is also of order \(\gamma ^{4}\) after substituting \(a\gamma ^{2}\). Thus the retained quadratic velocity correction is consistent through second order near zero. This explains why a linear term in \(\gamma\) does not appear in Equation (7).
+
+The correction is even in the steering angle: equal magnitudes of left and right steering give the same ideal midpoint speed for a fixed \(v_{O}\). The term becomes zero at straight motion, and the approximation returns the rear axle speed. It is a geometric approximation, not yet the calibrated velocity model.
+
+\subsubsection*{Approximation of the angle \(\beta\)}
+The exact direction-angle relationship is
+
+\[
+\beta(\gamma)=\arctan\left(\frac{l_I}{L}\tan\gamma\right).
+\]
+The first step is identical to the velocity approximation: replace tan \(\gamma\) by \(\gamma\) for small steering angles. The result is
+
+\[
+\beta(\gamma)\approx\arctan\left(\frac{l_I}{L}\gamma\right).
+\]
+The remaining nonlinear function is inverse tangent. For \(f(x)=\arctan x\), the function value and derivative are
+
+\[
+f(0)=0,\quad f'(x)=\frac{1}{1+x^2},\quad f'(0)=1.
+\]
+Its first-order Maclaurin approximation is \(\arctan x\approx x\). As an odd function, its next possible nonzero term is cubic. Substituting \(x = ( l_{I}/L ) \gamma\) gives
+
+\begin{equation}
+\boxed{\beta(\gamma)=\frac{l_I}{L}\gamma+O(\gamma^3),\qquad \gamma\to0.}
+\tag{6}\label{eq:steering-original-6}
+\end{equation}
+Equation (6) shows that, near zero, the midpoint velocity direction changes approximately in proportion to the equivalent steering angle. The coefficient \(l_{I}/L\) is the proportionality factor, arising from the location of \(I\) on the vehicle. Unlike the velocity correction in (7), the direction correction changes sign when the steering direction changes.
+
+\textbf{Scope / transcription note.} The source places Equation (7) before Equation (6), and this order is preserved. The handwritten heading before the direction-angle derivation mentions PT1 behavior, but no first-order lag differential equation or time constant is specified. The derivation here explains the visible geometric approximation only.
+
+\subsubsection*{Substitution into the position equation}
+The longitudinal position equation defined in Chapter 3 is \(\dot{x}=v_I(t)\cos(\psi(t)+\beta(t))\). It requires both the speed of \(I\) and its direction in the stationary frame. The objective of this step is to express those two quantities directly using \(v_{O} , \gamma\) and the vehicle geometry.
+
+Substituting the second-order speed approximation (7) and the first-order direction-angle approximation (6) gives
+
+\[
+\dot{x}\approx v_O\left(1+\frac{(l_I/L)^2}{2}\gamma^2\right)\cos\left(\psi+\frac{l_I}{L}\gamma\right).
+\]
+The handwritten calculation introduces two constants to separate the geometric terms from the steering variable:
+
+\[
+k_v=\frac{(l_I/L)^2}{2},\qquad k_\beta=\frac{l_I}{L}.
+\]
+The first coefficient scales the quadratic change in midpoint speed; the second scales the linear change in velocity direction. Both are dimensionless geometric quantities when the angle is measured in radians. Substituting these definitions produces the reduced expression
+
+\[
+\dot{x}\approx v_O(1+k_v\gamma^2)\cos(\psi+k_\beta\gamma).
+\]
+The reduction keeps the sine and cosine projections exact as functions of their approximate arguments. It does not approximate yaw \(\psi\) as a small angle. The small-angle assumption applies to steering \(\gamma\) and the resulting relative direction angle \(\beta\), not to the absolute vehicle orientation.
+
+\subsubsection*{Steering command conversion and compensation}
+The reduced kinematic expression still uses \(\gamma\), the actual equivalent steering angle. The input provided to the steering mechanism is instead represented by the command \(d\). The handwritten model introduces an approximate conversion between the two quantities:
+
+\[
+\gamma\approx k_s(d+p_8).
+\]
+Here \(k_{s}\) is the conversion gain from the steering command to the actual steering angle. The offset \(p_{8}\) is included inside the parentheses to compensate a systematic shift in the command value corresponding to straight steering. It must have the same unit or command representation as \(d\). The gain converts the corrected command to an angle. The relationship is a proposed calibration model, not an experimentally verified conversion law.
+
+\subsubsection*{Compensation of the velocity term}
+The velocity correction in the reduced equation is \(k_{v}\gamma ^{2}\). Substitution of the steering conversion gives
+
+\[
+\begin{aligned}
+k_v\gamma^2&\approx k_v\left[k_s(d+p_8)\right]^2\\ &=k_vk_s^2(d+p_8)^2.
+\end{aligned}
+\]
+Since \(k_{v}\) and \(k_{s}\) are constants in this model, they can be combined into one parameter:
+
+\[
+p_2=k_vk_s^2=\frac{(l_I/L)^2}{2}k_s^2.
+\]
+The velocity term therefore becomes
+
+\begin{equation}
+\boxed{k_v\gamma^2\approx p_2(d+p_8)^2.}
+\tag{8}\label{eq:steering-original-8}
+\end{equation}
+The parameter \(p_{2}\) combines the geometric influence of the reference point location with the conversion from steering command to steering angle. It multiplies the square of the corrected command because the speed correction was originally second order in \(\gamma\).
+
+\subsubsection*{Compensation of the velocity direction term}
+The relative direction correction in the cosine argument is \(k_\beta\gamma\). Using the same steering command conversion gives
+
+\[
+k_\beta\gamma\approx k_\beta k_s(d+p_8).
+\]
+Define the combined coefficient
+
+\[
+p_3=k_\beta k_s=\frac{l_I}{L}k_s.
+\]
+Consequently,
+
+\begin{equation}
+\boxed{k_\beta\gamma\approx p_3(d+p_8).}
+\tag{9}\label{eq:steering-original-9}
+\end{equation}
+The coefficient \(p_{3}\) has a different function from \(p_{2}\). It converts the corrected steering command to a relative direction-angle correction, whereas \(p_{2}\) converts the squared command into a speed correction. The same offset \(p_{8}\) appears in both expressions because they originate from the same steering conversion.
+
+\subsubsection*{Compensated position derivatives}
+The handwritten model introduces two additional parameters: \(p_{1}\), a velocity calibration factor, and \(p_{9}\), a yaw-angle calibration offset. The velocity factor multiplies \(v_{O}\) to allow a systematic scale adjustment. The angle offset is added to the direction used in the sine and cosine projections. These parameters are model terms whose numerical values require calibration; no numerical fitted values are given in the source.
+
+Substitute Equations (8) and (9) into the reduced longitudinal position equation, and include the two calibration terms. The resulting expression is
+
+\begin{equation}
+\dot{x}=p_1v_O\left[1+p_2(d+p_8)^2\right]\cos\bigl(\psi+p_3(d+p_8)+p_9\bigr).
+\tag{10}\label{eq:steering-original-10}
+\end{equation}
+The corresponding lateral component follows from the original sine projection. The same calibrated speed magnitude and the same corrected direction must appear in both position equations, since the two components describe a single velocity vector. Thus,
+
+\begin{equation}
+\dot{y}=p_1v_O\left[1+p_2(d+p_8)^2\right]\sin\bigl(\psi+p_3(d+p_8)+p_9\bigr).
+\tag{11}\label{eq:steering-original-11}
+\end{equation}
+In these equations, the expression outside the trigonometric function represents the modeled speed at the vehicle midpoint. The argument of the trigonometric function represents the modeled velocity direction relative to the stationary coordinate axes. The equality signs in (10) and (11) define the compensated model as written in the notes; they do not imply an exact physical identity for the actual vehicle.
+
+\subsubsection*{Yaw rate compensation}
+The exact yaw-rate relationship obtained in Chapter 5 is
+
+\[
+\dot{\psi}=\frac{v_O}{L}\tan\gamma.
+\]
+Applying the first-order Maclaurin approximation of tangent gives
+
+\[
+\dot{\psi}\approx\frac{v_O}{L}\gamma.
+\]
+Using the same command-to-angle conversion as in the position equations yields
+
+\[
+\dot{\psi}\approx\frac{v_O}{L}k_s(d+p_8).
+\]
+The constant coefficient \(k_{s}/L\) combines the steering conversion gain with the wheelbase. In the handwritten model it is grouped as \(p_{4}\):
+
+\[
+p_4=\frac{k_s}{L}.
+\]
+The final yaw-rate model is
+
+\begin{equation}
+\boxed{\dot{\psi}\approx p_4v_O(d+p_8).}
+\tag{12}\label{eq:steering-original-12}
+\end{equation}
+For a given rear axle velocity, this expression is linear in the corrected steering command. The yaw-rate coefficient is not the same as the direction-angle coefficient \(p_{3}\): \(p_{3}\) contributes an angle inside the position projection, while \(p_{4}v_{O} ( d + p_{8}\)) describes the rate at which the vehicle orientation changes.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+\textbf{Parameter} & \textbf{Definition / role} & \textbf{Meaning in the compensated model} \\
+\midrule
+\(p_1\) & Velocity calibration & Scale factor applied to rear axle speed \\
+\(p_2\) & \(k_vk_s^2\) & Quadratic speed correction \\
+\(p_3\) & \(k_\beta k_s\) & Relative direction-angle correction \\
+\(p_4\) & \(k_s/L\) & Yaw rate conversion coefficient \\
+\(p_8\) & Command offset & Compensates steering-command zero error \\
+\(p_9\) & Yaw offset & Calibrates the orientation used in position projections \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Scope / transcription note.} The offset subscripts are read as \(p_8\) and \(p_9\) in the prior transcription. The final box for (12) is partially hidden by the Freeform toolbar, so its expression is reconstructed from the visible preceding steps. The definition of \(p_2\) follows the explicit substitution \(k_vk_s^2\) in the notes, which is consistent with the squared length ratio in the geometric coefficient. The following section reports the numerical study separately from the handwritten derivation.
+
+
+
+\subsection{Velocity-dependent Steering Angle Bounding}
+\label{sec:steering-bounding}
+
+\subsubsection*{Problem concept and lateral acceleration}
+Section 6.5 establishes the conversion from the steering command \(d\) to the equivalent steering angle \(\gamma = k_{s} ( d + p_{8}\)). This relationship does not restrict the requested angle when the vehicle speed changes. The purpose of bounding is to determine the largest admissible steering magnitude at the current rear-axle speed, without modifying the previously derived kinematic equations.
+
+\textbf{Mathematical principle: normal acceleration.} For planar motion, the velocity direction changes when a point travels along a curved path. Its normal acceleration has magnitude \(a_{n} = v^{2}/R\), where \(R\) is the instantaneous radius of curvature. This follows from \(a_{n} = v\omega\) and \(v = R\omega\) in circular motion. At point \(O\), the no-lateral-slip assumption makes the velocity parallel to the vehicle body. Using the Ackermann relationship \(R_{O} = L/| \tan \gamma |\) gives the magnitude of the lateral acceleration at \(O\):
+
+\[
+|a_{y,O}|=\frac{v_O^2}{R_O}.
+\]
+Substitution of the radius yields
+
+\begin{equation}
+\boxed{|a_{y,O}|=\frac{v_O^2}{L}|\tan\gamma|.}
+\tag{17}\label{eq:steering-original-17}
+\end{equation}
+At a fixed steering angle, doubling the speed multiplies the lateral acceleration by four. Therefore, the steering angle must decrease as speed increases if the acceleration is to remain within a prescribed limit.
+
+\subsubsection*{Derivation of the velocity-dependent limit}
+Let \(a_{y,\max} >\) 0 denote the selected maximum modeled lateral acceleration at \(O\). For \(v_{O}\) \(\ne\) 0, the requirement \(|a_{y,O}| \leq a_{y,\max}\) implies
+
+\[
+\frac{v_O^2}{L}|\tan\gamma|\leq a_{y,\max}\quad\Rightarrow\quad |\tan\gamma|\leq\frac{La_{y,\max}}{v_O^2}.
+\]
+The tangent is strictly increasing for angles in \((-\pi/2,\pi/2)\); applying its inverse gives \(|\gamma|\leq\arctan(La_{y,\max}/v_O^2)\). This bound tends to \(90^\circ\) as the speed tends to zero, which exceeds the range of a typical steering mechanism. Let \(0<\gamma_{\max}<\pi/2\) denote the mechanical limit of the equivalent steering angle. Combining the two restrictions gives
+
+\begin{equation}
+\boxed{\gamma_{\mathrm{bound}}(v_O)=\min\left(\gamma_{\max},\arctan\frac{La_{y,\max}}{v_O^2}\right),\quad v_O\ne0.}
+\tag{18}\label{eq:steering-original-18}
+\end{equation}
+At standstill, \(\gamma _{\mathrm{bound}} (0) = \gamma _{\max}\) because the modeled lateral acceleration is zero. For the selected RC-car model, assume a symmetric mechanical interval \(- 30 {}^{\circ}\leq \gamma \leq +30 {}^{\circ} ( \gamma _{\max} = 30 {}^{\circ}\)). At any speed, the admissible interval is [\(-\gamma _{\mathrm{bound}}, + \gamma _{\mathrm{bound}}\)], where \(\gamma\) is the request and \(\gamma _{\mathrm{bound}}\) is the nonnegative limit magnitude.
+
+Scope. The acceleration is evaluated at \(O\), not at \(I\) or at the center of mass. This kinematic restriction alone does not establish tire adhesion or vehicle stability. The limit must be validated on the physical vehicle.
+
+\subsubsection*{Hard saturation of the requested steering angle}
+Once the bound has been calculated, a hard saturation function is applied. This function preserves the original requested angle inside the admissible interval and replaces any value outside it with the nearest endpoint:
+
+\begin{equation}
+\gamma_{\mathrm{limited}}=\begin{cases}-\gamma_{\mathrm{bound}},&\gamma<-\gamma_{\mathrm{bound}},\\ \gamma,&|\gamma|\leq\gamma_{\mathrm{bound}},\\ \gamma_{\mathrm{bound}},&\gamma>\gamma_{\mathrm{bound}}.\end{cases}
+\tag{19}\label{eq:steering-original-19}
+\end{equation}
+The sign of the steering request is preserved. For example, if the calculated bound is 5.\(48^\circ\), a request of \(20^\circ\) becomes 5.\(48^\circ\), whereas a request of \(3^\circ\) remains unchanged. No additional compensation coefficient is required. The function is particularly straightforward to implement with comparisons and selection operations.
+
+\subsubsection*{Limitation of the steering command}
+The same bound can be applied directly to the command \(d\) using the existing conversion \(\gamma\) = \(k_{s} ( d + p_{8}\)). Assuming \(k_{s} >\) 0, the inequality \(-\gamma _{\mathrm{bound}} \leq k_{s} ( d + p_{8} ) \leq \gamma _{\mathrm{bound}}\) yields
+
+\begin{equation}
+d_{\min}(v_O)=-\frac{\gamma_{\mathrm{bound}}(v_O)}{k_s}-p_8.
+\tag{20}\label{eq:steering-original-20}
+\end{equation}
+\begin{equation}
+d_{\max}(v_O)=\frac{\gamma_{\mathrm{bound}}(v_O)}{k_s}-p_8.
+\tag{21}\label{eq:steering-original-21}
+\end{equation}
+The command sent to the steering system is obtained by clipping the requested command to this interval:
+
+\begin{equation}
+d_{\mathrm{limited}}=\min\bigl(d_{\max},\max(d_{\min},d)\bigr).
+\tag{22}\label{eq:steering-original-22}
+\end{equation}
+The corresponding angle is \(k_{s} ( d_{\mathrm{limited}} + p_{8}\)). Thus, limiting the command is equivalent to limiting the angle when the assumed calibration is valid. Any separate actuator command limits must also be respected.
+
+
+
+\subsection{Obstacle Position and Avoidance Targets}
+\label{sec:steering-obstacle}
+
+\subsubsection*{Obstacle position relative to the vehicle}
+The next part of the handwritten research changes from vehicle motion modeling to the geometric definition of an avoidance maneuver. The position of the obstacle must first be expressed relative to the vehicle so that a suitable lateral displacement can be selected.
+
+The position reference is the midpoint \(I\) between the front and rear axles. The local longitudinal axis \(x\) points forward and the local lateral axis \(y\) points to the left of the vehicle. The AI module is assumed to provide the obstacle coordinates (\(x_{\mathrm{AI}}, y_{\mathrm{AI}}\)) directly in this vehicle-relative coordinate system, with \(I\) as the origin and both components expressed in metres.
+
+\SteeringFigure{23}{340.890}{533.890}{0.86}{7.1}{Local obstacle coordinates supplied by the AI module, referenced to the vehicle midpoint \(I\). The drawing is schematic.}
+\textbf{Mathematical principle: Cartesian position vector.} A two-dimensional position is represented by its longitudinal and lateral components with respect to a specified origin. Since the AI output is already defined in the coordinate frame of \(I\), the obstacle position is used directly:
+
+\[
+\mathbf{p}_{\mathrm{obs}}=\begin{bmatrix}x_{\mathrm{obs}}\\y_{\mathrm{obs}}\end{bmatrix}=\begin{bmatrix}x_{\mathrm{AI}}\\y_{\mathrm{AI}}\end{bmatrix}.
+\]
+The longitudinal coordinate determines how far ahead of the vehicle the obstacle lies, while the lateral coordinate determines its position relative to the vehicle centerline. These two components are used in the avoidance-target calculations in Sections 7.2 and 7.3. No additional sensor multiplication or camera-to-midpoint offset is applied in this expression.
+
+\textbf{Interface assumption.} The AI coordinates must already be metric and referenced to \(I\). If the raw AI output is camera-relative or pixel-based, it must be converted upstream before the position vector is used.
+
+The following clearance and avoidance-target calculations use the vehicle-relative coordinates \(x_{\mathrm{obs}} = x_{\mathrm{AI}}\) and \(y_{\mathrm{obs}} = y_{\mathrm{AI}}\) defined in Section 7.1.
+
+\subsubsection*{Lateral safety distance}
+An avoidance path cannot be designed using only the center position of the obstacle, because both the vehicle and obstacle have a nonzero width. The handwritten approach considers the lateral distance needed for the vehicle to pass alongside an obstacle when their longitudinal directions are approximately parallel.
+
+Let \(W\) be the vehicle width, \(w_{\mathrm{obs}}\) the obstacle width, and \(m\) the additional safety margin. The vehicle extends laterally by \(W/2\) from its centerline, while the obstacle extends by \(w_{\mathrm{obs}}/2\) from its center. For their lateral boundaries not to overlap, the center-to-center separation must be at least the sum of these half-widths. The safety margin increases the required separation to provide additional clearance.
+
+\begin{equation}
+d_{\mathrm{safe}}\geq\frac{W}{2}+\frac{w_{\mathrm{obs}}}{2}+m.
+\tag{13}\label{eq:steering-original-13}
+\end{equation}
+The inequality permits a distance larger than the minimum geometric requirement. It describes
+
+\SteeringFigure{24}{418.890}{511.890}{0.86}{7.2}{Conceptual lateral separation used in Equation (13): the sum of the two half-widths and an additional clearance.}
+lateral clearance under the parallel-passing assumption; it does not by itself verify the clearance of every point on a curved trajectory.
+
+\subsubsection*{Lateral and longitudinal avoidance targets}
+The obstacle lateral coordinate is \(y_{\mathrm{obs}}\). The handwritten notes define two possible lateral target positions by adding or subtracting the required safety distance:
+
+\[
+D_L=y_{\mathrm{obs}}+d_{\mathrm{safe}},\qquad D_R=y_{\mathrm{obs}}-d_{\mathrm{safe}}.
+\]
+The positive lateral direction is toward the left. Consequently, \(D_{L}\) describes a target displaced to the left of the obstacle center and \(D_{R}\) describes a target displaced to the right. These are target coordinates for the vehicle midpoint, not steering angles. After one of these values is chosen, the generic symbol \(D\) is used in the path equation.
+
+The handwritten longitudinal condition is
+
+\begin{equation}
+S_{\max}\geq x_{\mathrm{obs}}+m_x.
+\tag{14}\label{eq:steering-original-14}
+\end{equation}
+Equation (14) relates the longitudinal bound \(S_{\max}\) to the forward obstacle coordinate and a longitudinal margin, read as \(m_{x}\) in the handwritten image. The source does not specify how to choose the actual maneuver distance \(S\). Thus the distinction between \(S_{\max}\) and \(S\) is retained, and no additional selection rule is assumed.
+
+
+
+\subsection{Quintic Reference Path Generation}
+\label{sec:steering-quintic}
+
+\subsubsection*{Path objective}
+After defining a lateral avoidance target, the next objective is to construct a continuous geometric path for point \(I\). The handwritten research defines the starting point as \(I\) = (0, 0) and the desired endpoint as \(I = ( S, D\)), where \(S >\) 0 is a longitudinal maneuver distance and \(D\) is the selected lateral displacement. The path is expressed relative to the initial vehicle position, rather than requiring a global destination coordinate for this calculation.
+
+The variable \(s\) represents the longitudinal path coordinate, varying from zero to \(S\). Since the final model sets \(x_{I} ( s ) = s , s\) is not the actual arc length of the curved trajectory and is not time. The lateral coordinate \(y_{I} ( s\)) must describe how the midpoint moves sideways as its longitudinal position increases. A straight line between the two positions would meet the position constraints but would generally begin and end with a nonzero slope. The boundary conditions in the handwritten derivation instead specify a smooth lateral transition with zero slope and zero second derivative at both ends.
+
+\SteeringFigure{25}{328.890}{477.890}{0.86}{8.1}{Path objective in the handwritten sketch: reach the lateral target at longitudinal position \(S\) and continue forward. The obstacle placement is illustrative rather than a verified clearance calculation.}
+\subsubsection*{Quintic polynomial and boundary conditions}
+\textbf{Mathematical principle: Polynomial interpolation with}\allowbreak\ \textbf{derivative constraints.} A polynomial of degree five has six independent coefficients. Six independent endpoint conditions can therefore determine a unique such polynomial when the corresponding linear system is nonsingular. In this case, the conditions specify the position, first derivative, and second derivative at each of two distinct longitudinal coordinates.
+
+The handwritten model selects the fifth-degree polynomial
+
+\begin{equation}
+y_I(s)=c_0+c_1s+c_2s^2+c_3s^3+c_4s^4+c_5s^5.
+\tag{15}\label{eq:steering-original-15}
+\end{equation}
+The coefficients \(c_{0}\) through \(c_{5}\) are initially unknown. They are determined by the following six conditions:
+
+\[
+\begin{aligned}
+y_I(0)&=0, & y_I(S)&=D,\\ y_I'(0)&=0, & y_I'(S)&=0,\\ y_I''(0)&=0, & y_I''(S)&=0.
+\end{aligned}
+\]
+The position conditions require the curve to begin at the current reference point and end at the selected lateral target. The first derivative \(y_I'(s)=dy_I/ds\) is the slope of the spatial curve, since \(x_I=s\). A zero slope means that the path tangent is parallel to the longitudinal axis at the endpoint. The second derivative describes the change in slope with longitudinal position. A zero second derivative provides a zero-curvature endpoint for this graph, allowing the reference curve to meet a straight segment smoothly in position, slope and second derivative.
+
+These derivatives are spatial rather than temporal. They must not be directly interpreted as lateral velocity or acceleration without a separate relation between \(s\) and time. The conditions are properties of the generated geometric path, not a proof of actual vehicle tracking performance.
+
+\subsubsection*{Derivation of the polynomial coefficients}
+\textbf{Mathematical principle: Differentiation of a polynomial.} The power rule gives \(d ( s^{n} ) /ds\) = \(ns^{n-1}\). Applying the rule term by term to Equation (15) produces the derivative expressions needed for the boundary conditions.
+
+The first and second derivatives are
+
+\[
+\begin{aligned}
+y_I'(s)&=c_1+2c_2s+3c_3s^2+4c_4s^3+5c_5s^4,\\ y_I''(s)&=2c_2+6c_3s+12c_4s^2+20c_5s^3.
+\end{aligned}
+\]
+At the initial position \(s\) = 0, all terms containing a positive power of \(s\) vanish. Therefore,
+
+\[
+\begin{aligned}
+y_I(0)&=0\Rightarrow c_0=0,\\ y_I'(0)&=0\Rightarrow c_1=0,\\ y_I''(0)&=0\Rightarrow 2c_2=0\Rightarrow c_2=0.
+\end{aligned}
+\]
+The three initial conditions reduce the polynomial to three unknown coefficients:
+
+\[
+y_I(s)=c_3s^3+c_4s^4+c_5s^5.
+\]
+Applying the remaining three conditions at \(s = S\) gives
+
+\[
+\begin{aligned}
+c_3S^3+c_4S^4+c_5S^5&=D,\\ 3c_3S^2+4c_4S^3+5c_5S^4&=0,\\ 6c_3S+12c_4S^2+20c_5S^3&=0.
+\end{aligned}
+\]
+To simplify the algebra without changing the original coefficient definitions, multiply the second equation by \(S\) and the third by \(S^{2}\). These operations are valid because \(S >\) 0. The resulting system has consistent powers of \(S\) in each column:
+
+\[
+\begin{aligned}
+c_3S^3+c_4S^4+c_5S^5&=D,\\ 3c_3S^3+4c_4S^4+5c_5S^5&=0,\\ 6c_3S^3+12c_4S^4+20c_5S^5&=0.
+\end{aligned}
+\]
+Subtract three times the first equation from the second:
+
+\[
+c_4S^4+2c_5S^5=-3D.
+\]
+Subtract six times the first equation from the third and divide by two:
+
+\[
+3c_4S^4+7c_5S^5=-3D.
+\]
+Subtract three times the first of these reduced equations from the second reduced equation:
+
+\[
+c_5S^5=6D.
+\]
+Back-substitution then gives \(c_{4}S^{4} = - 15 D\) and \(c_{3}S^{3} = 10 D\). Dividing by the corresponding nonzero powers of \(S\) produces the coefficients recorded in the notes:
+
+\[
+c_0=c_1=c_2=0,\quad c_3=\frac{10D}{S^3},\quad c_4=\frac{-15D}{S^4},\quad c_5=\frac{6D}{S^5}.
+\]
+The numerical factors 10, \(-\)15, and 6 are therefore determined by the six boundary conditions. They are not arbitrary tuning parameters. Substituting the coefficients back into Equation (15) gives
+
+\[
+y_I(s)=\frac{10D}{S^3}s^3-\frac{15D}{S^4}s^4+\frac{6D}{S^5}s^5.
+\]
+\subsubsection*{Normalization and final reference path}
+The handwritten derivation introduces the normalized longitudinal coordinate
+
+\[
+\alpha=\frac{s}{S},\qquad 0\leq\alpha\leq1.
+\]
+This transformation maps every maneuver distance \(S >\) 0 to the same dimensionless interval. Factoring out \(D\) from the polynomial gives
+
+\[
+\begin{aligned}
+y_I(s)&=D\left[10\left(\frac{s}{S}\right)^3-15\left(\frac{s}{S}\right)^4+6\left(\frac{s}{S}\right)^5\right]\\ &=D(10\alpha^3-15\alpha^4+6\alpha^5).
+\end{aligned}
+\]
+The shape of the normalized polynomial is fixed; \(D\) scales its lateral displacement, while \(S\) scales its longitudinal extent. A negative \(D\) reverses the lateral direction of the same polynomial shape. The handwritten reference path is finally expressed as
+
+\begin{equation}
+\boxed{\begin{aligned}x_I(s)&=s,\\ y_I(s)&=D(10\alpha^3-15\alpha^4+6\alpha^5),\quad \alpha=\frac{s}{S}.\end{aligned}}
+\tag{16}\label{eq:steering-original-16}
+\end{equation}
+\subsubsection*{Verification of the stated boundary conditions}
+The final polynomial can be checked directly against the conditions used to derive it. At \(s\) = 0, \(\alpha\) = 0, so \(y_{I}\)(0) = 0. At \(s = S , \alpha\) = 1, so \(y_{I} ( S ) = D (10 - 15 + 6) = D\).
+
+To verify the derivative conditions, use the chain rule with \(d\alpha /ds = 1 /S\):
+
+\[
+\begin{aligned}
+y_I'(s)&=\frac{D}{S}(30\alpha^2-60\alpha^3+30\alpha^4),\\ y_I''(s)&=\frac{D}{S^2}(60\alpha-180\alpha^2+120\alpha^3).
+\end{aligned}
+\]
+At \(\alpha\) = 0 both derivatives vanish. At \(\alpha\) = 1, the first derivative has the factor 30 \(-\)60 + 30 = 0, while the second derivative has the factor 60 \(-\)180 + 120 = 0. Thus all six stated endpoint conditions are satisfied by Equation (16). This check verifies the algebraic construction only; it does not establish collision clearance along the entire path or dynamic feasibility of the vehicle.
+
+\SteeringFigure{28}{567.890}{776.890}{0.86}{8.2}{Analytical normalized position and slope curves, corresponding to the final handwritten sketch. The slope begins and ends at zero; the lateral position progresses from zero to its target. Normalization by \(D\) assumes \(D\) \(\ne\) 0.}
+
+}
+
+% ========================================================================
+\newcommand{\SteeringEvaluationSetup}{%
+
+\subsection{Purpose and Reference Model}
+\label{sec:steering-reference-model}
+
+The purpose of this simulation is to explain how the approximation coefficients in Equations (10)--(12) are selected and to determine whether the fitted equations reproduce the exact Ackermann trajectory more closely. The exact model is used as the expected mathematical output. The comparison is a numerical verification of the approximation, not a calibration against measurements from the physical vehicle.
+
+The assumed wheelbase is \(L\) = 0.192 m, with \(l_I=L/2\) = 0.096 m. For this controlled study, \(\gamma = d\) in radians, \(p_{1}\) = 1, and \(p_{8} = p_{9}\) = 0. The exact relationships derived previously are
+
+\[
+\begin{aligned}
+v_I^{\mathrm{exp}}&=v_O\sqrt{1+(\tfrac{l_I}{L}\tan d)^2},\\ \beta^{\mathrm{exp}}&=\arctan(\tfrac{l_I}{L}\tan d),\qquad \dot{\psi}^{\mathrm{exp}}=\tfrac{v_O}{L}\tan d.
+\end{aligned}
+\]
+Under the same assumptions, the reduced Taylor model is
+
+\[
+v_I^{\mathrm{mod}}=v_O(1+p_2d^2),\quad \beta^{\mathrm{mod}}=p_3d,\quad \dot{\psi}^{\mathrm{mod}}=p_4v_Od.
+\]
+The nominal coefficients follow from the small-angle derivations in this chapter:
+
+\[
+p_2=\frac{(l_I/L)^2}{2}=0.125,\quad p_3=\frac{l_I}{L}=0.5,\quad p_4=\frac{1}{L}=5.208333\ \mathrm{m}^{-1}.
+\]
+
+
+\subsection{How the Coefficients Are Selected}
+\label{sec:steering-fitting-method}
+
+The training dataset consists of 201 uniformly spaced steering commands from \(-20^\circ\) to \(20^\circ\), at \(v_{O}\) = 1 m/s. To select \(p_{2}\), the midpoint speed is calculated for each training angle using the exact Ackermann equation and the reduced Taylor equation. The root mean square error (RMSE) is
+
+\[
+\mathrm{RMSE}(p_2)=\sqrt{\frac{1}{N}\sum_{j=1}^N\left(v_{I,j}^{\mathrm{mod}}-v_{I,j}^{\mathrm{exp}}\right)^2},\qquad N=201.
+\]
+A smaller RMSE means that the approximation is closer to the exact relationship over the training interval. The same procedure is applied to \(p_{3}\) using the direction angle \(\beta\) and to \(p_{4}\) using the yaw rate \(\dot{\psi}\). Under the fixed calibration assumptions, the three coefficients affect separate outputs and can therefore be fitted independently.
+
+The least-squares method selects the value of each coefficient that minimizes its error. The coefficient sweeps on the following pages compare multiple tested values and show why the fitted values are preferable to the nominal Taylor coefficients for this training interval. The plotted intervals are illustrative; the minima are calculated independently of the plotted grid.
+
+
+}
+
+% ========================================================================
+\newcommand{\SteeringEvaluationResults}{%
+
+\subsection{Ackermann Simulation and Parameter Identification}
+\label{sec:steering-identification}
+
+\subsubsection*{Searching for the midpoint-speed and direction coefficients}
+For \(p_{2}\), only the midpoint-speed equation is varied. The horizontal axis in Figure 6.2 represents candidate values of \(p_{2}\); the vertical axis shows the speed RMSE in mm/s. The square marks the nominal Taylor coefficient and the circle marks the fitted minimum. Moving to either side of the minimum increases the error.
+
+\SteeringFigure{16}{496.890}{685.890}{0.86}{6.2}{Midpoint-speed RMSE as a function of the trial coefficient \(p_{2}\).}
+The nominal value 0.125000 gives an RMSE of 0.401382 mm/s. The minimum occurs at \(p_{2}\) = 0.131971, reducing the error to 0.117961 mm/s. The difference arises because a second-order polynomial approximates the exact nonlinear speed relationship over a finite interval rather than only at zero steering.
+
+For \(p_{3}\), the same procedure compares \(p_{3}d\) with the exact direction angle \(\beta\). This time the vertical axis is the angle RMSE in degrees.
+
+\SteeringFigure{16}{174.890}{364.890}{0.86}{6.3}{Velocity-direction angle RMSE as a function of the trial coefficient \(p_{3}\).}
+The minimum occurs at \(p_{3}\) = 0.509436 rather than the nominal 0.500000. The direction-angle RMSE decreases from 0.\(119710^\circ\) to 0.\(048374^\circ\). Both graphs contain a single error curve, making the selection criterion visible without comparing multiple output signals.
+
+\subsubsection*{Searching for the yaw-rate coefficient}
+The coefficient \(p_{4}\) determines the proportional relationship between the steering command and the yaw rate. The exact expression uses tan \(d\), whereas the approximate expression uses \(d\). The nominal coefficient is \(1/L\); it is a small-angle result. The search determines a coefficient that better approximates the nonlinear function over the selected steering range.
+
+\SteeringFigure{17}{493.890}{683.890}{0.86}{6.4}{Yaw-rate RMSE as a function of the trial coefficient \(p_{4}\).}
+The lowest yaw-rate RMSE occurs at \(p_{4}\) = 5.341211 m\({}^{-1}\). At this point the error is 0.\(686493^\circ\)/s, compared with 1.\(687905^\circ\)/s for the nominal value 5.208333 m\({}^{-1}\). Increasing or decreasing \(p_{4}\) away from the minimum causes the predicted yaw rate to depart further from the exact value across the training samples.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l r r X l@{}}
+\toprule
+\textbf{Parameter} & \textbf{Nominal} & \textbf{Fitted} & \textbf{RMSE: before \(\to\) after} & \textbf{Unit} \\
+\midrule
+\(p_2\) & 0.125000 & 0.131971 & \(0.401382\to0.117961\) & mm/s \\
+\(p_3\) & 0.500000 & 0.509436 & \(0.119710\to0.048374\) & deg \\
+\(p_4\) & 5.208333 & 5.341211 & \(1.687905\to0.686493\) & deg/s \\
+\bottomrule
+\end{tabularx}
+\SteeringTableCaption{6.1}{Nominal and fitted values with their static training errors.}
+\end{center}
+The selected coefficients are not chosen because they happen to be close to the theoretical values. Each is chosen because it minimizes the corresponding squared error with respect to the exact model for the specified dataset. The results agree with the previous three-parameter study to six decimal places. The calibration coefficients \(p_{1} , p_{8}\) and \(p_{9}\) remain fixed because no measured velocity scaling or steering and orientation offsets are introduced in the reference data.
+
+The static fit demonstrates that the individual mathematical relationships are approximated more accurately. However, it does not prove that the accumulated position error will decrease. To investigate that question, the next test integrates the motion equations using a separate, time-varying steering maneuver.
+
+
+
+\subsection{Trajectory Verification}
+\label{sec:steering-trajectory-verification}
+
+\subsubsection*{Trajectory verification: before fitting}
+To make the trajectory comparison easy to interpret, the previous multi-turn test is replaced by one smooth left turn. A new synthetic input profile is defined over 0 \(\leq t \leq T\) = 2 s:
+
+\[
+v_O(t)=0.7+0.15\sin^2(\pi t/T)\ \mathrm{m/s},\quad d(t)=\frac{18\pi}{180}\sin(\pi t/T)\ \mathrm{rad}.
+\]
+The vehicle starts and ends with zero steering, reaches a maximum angle of \(18^\circ\), and remains within the static fitting interval. The speed varies from 0.70 to 0.85 m/s. These inputs are assumed for illustration and are not sensor measurements. They were not used as a trajectory-fitting objective.
+
+All models begin at \((x,y,\psi)=(0,0,0)\) and use the same forward Euler integration, with \(T_s=0.02\) s and 101 samples:
+
+\[
+\begin{aligned}
+x_{j+1}&=x_j+T_sv_{I,j}\cos(\psi_j+\beta_j),\\ y_{j+1}&=y_j+T_sv_{I,j}\sin(\psi_j+\beta_j),\\ \psi_{j+1}&=\psi_j+T_s\dot{\psi}_j.
+\end{aligned}
+\]
+\SteeringFigure{18}{240.890}{531.890}{0.68}{6.5}{Exact Ackermann trajectory versus the nominal Taylor trajectory at I.}
+The solid line is the exact mathematical reference. The dashed line uses the original Taylor coefficients. The circle and cross show their final positions. Although the curves begin together, the approximation introduces speed, direction and yaw-rate differences that accumulate during motion. The final position discrepancy is 30.24 mm and the position RMSE over the complete maneuver is 13.48 mm.
+
+\subsubsection*{Trajectory verification: after fitting}
+The experiment is repeated with the same input signals, initial position and integration method. Only the values of \(p_{2} , p_{3}\) and \(p_{4}\) are changed to the fitted values in Table 6.1. Figure 6.6 uses exactly the same axis limits and spatial scale as Figure 6.5, so visual improvement is not caused by changing the plot scale.
+
+\SteeringFigure{19}{391.890}{681.890}{0.68}{6.6}{Exact Ackermann trajectory versus the fitted Taylor trajectory at I.}
+The fitted trajectory lies closer to the reference in this maneuver. For each sample, define the position discrepancy as \(e_j=\sqrt{(x_j-x_j^{\mathrm{exp}})^2+(y_j-y_j^{\mathrm{exp}})^2}\). Position RMSE is \(\sqrt{\sum_j e_j^2/N}\), and final position error is \(e_N\). Yaw-angle RMSE is computed from the integrated orientation differences, rather than the static yaw-rate differences.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}X r r r@{}}
+\toprule
+\textbf{Metric} & \textbf{Nominal} & \textbf{Fitted} & \textbf{Reduction} \\
+\midrule
+Position RMSE (mm) & 13.483 & 1.786 & 86.75\% \\
+Final position error (mm) & 30.244 & 2.626 & 91.32\% \\
+Yaw-angle RMSE (deg) & 1.418 & 0.144 & 89.82\% \\
+\bottomrule
+\end{tabularx}
+\SteeringTableCaption{6.2}{Results from the new two-second trajectory experiment.}
+\end{center}
+The results demonstrate the benefit of the fitted coefficients for this specific simulated maneuver. The reduction is not a universal guarantee for other inputs, especially outside the training interval. The coefficients are numerical approximation parameters, not identified physical errors of the real vehicle. The plots and metrics illustrate the numerical comparison of the three models. The next chapter uses the established vehicle geometry to define obstacle position and avoidance targets.
+
+
+
+\subsection{Velocity-dependent Steering Bounding Verification}
+\label{sec:steering-bound-verification}
+
+\subsubsection*{Numerical illustration of the steering limit}
+Equation (18) is evaluated for rear-axle speeds from 0 to 5 m/s, using the illustrative wheelbase \(L=0.192\) m from Section 6.7, mechanical limits \(-30^\circ\) and \(+30^\circ\), and \(a_{y,\max}=2\) m/s\(^2\). These are assumed simulation settings, not measured vehicle limits or recommended operating speeds. Calculations use radians; angles are displayed in degrees.
+
+\SteeringFigure{21}{503.890}{686.890}{0.86}{6.7}{Lower and upper steering-angle bounds versus rear-axle speed.}
+At low speed the mechanical constraint determines the limit. The transition to the acceleration constraint occurs when \(\tan\gamma_{\max}=La_{y,\max}/v_O^2\), giving
+
+\[
+v_{\mathrm{transition}}=\sqrt{\frac{La_{y,\max}}{\tan\gamma_{\max}}}=0.816\ \mathrm{m/s}.
+\]
+Above this speed, the upper and lower bounds approach zero as the acceleration constraint becomes more restrictive. The shaded region between the two curves represents the permitted signed steering angles under the chosen model and assumptions.
+
+\SteeringFigure{22}{386.890}{561.890}{0.86}{6.8}{Hard saturation at a simulated rear-axle speed of 2 m/s.}
+\subsubsection*{Numerical verification and interpretation}
+Table 6.3 compares the constant requested steering angle (\(\gamma=20^\circ\)) with the output angle \(\gamma _{\mathrm{limited}}\). The last column uses the output angle in Equation (17).
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}r X X X r@{}}
+\toprule
+\(v_O\) (m/s) & Admissible angle (deg) & Requested angle (deg) & Output angle (deg) & \(|a_{y,O}|\) (m/s\(^2\)) \\
+\midrule
+0.00 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.000 \\
+0.50 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.474 \\
+1.00 & \([-21.01, +21.01]\) & 20.00 & 20.00 & 1.896 \\
+2.00 & \([-5.48, +5.48]\) & 20.00 & 5.48 & 2.000 \\
+3.00 & \([-2.44, +2.44]\) & 20.00 & 2.44 & 2.000 \\
+5.00 & \([-0.88, +0.88]\) & 20.00 & 0.88 & 2.000 \\
+\bottomrule
+\end{tabularx}
+\SteeringTableCaption{6.3}{Requested and output steering angles under velocity-dependent constraints.}
+\end{center}
+The simulation checks 501 speeds and 401 steering requests (200,901 combinations), using \(k_s=1\) and \(p_8=0\) as illustrative calibration values. Angle and command clipping agree numerically, and the mechanical and modeled acceleration limits are satisfied to numerical tolerance. These results verify the mathematical implementation only. If clipping prevents the vehicle from following an avoidance path, the speed must be reduced or the path recalculated; collision clearance must be checked again. The actual values of \(\gamma_{\max}\) and \(a_{y,\max}\) remain subject to measurement and validation.
+
+
+}
+
+% ============================================================================
+% Optional full review body: the six original chapter and section titles.
+% Empty sections contain comments only; fill them with your own project data.
+% ============================================================================
+\newcommand{\SteeringThesisBody}{%
+\chapter{Introduction}
+\label{ch:introduction}
+\section{Background and Motivation}
+% TODO: Project-wide content, not included in the steering report.
+\section{Problem Statement}
+\section{Research Objectives}
+\section{System Scope and Overview}
+\section{Contributions of the Thesis}
+\section{Thesis Organization}
+
+\chapter{Theoretical Background and Related Work}
+\label{ch:theoretical_background}
+\section{Core Concepts and Technologies}
+\SteeringTheory
+\section{Review of Related Work}
+% TODO: Independent literature review is outside the source report.
+
+\chapter{System Analysis and Design}
+\label{ch:system_design}
+\section{Functional and Non-Functional Requirements}
+\section{Overall System Architecture}
+\section{Detailed Component Design}
+\SteeringDesign
+
+\chapter{System Implementation}
+\label{ch:implementation}
+\section{Development Environment and Tooling}
+\section{Module Implementation Details}
+\section{Integration and Deployment}
+% TODO: No hardware implementation results in the source PDF.
+
+\chapter{Experiments and Evaluation}
+\label{ch:experiments_evaluation}
+\section{Experimental Setup and Datasets}
+\SteeringEvaluationSetup
+\section{Quantitative Results and Analysis}
+\SteeringEvaluationResults
+\section{Comparison with Existing Approaches}
+% TODO: No additional comparison outside the numerical source study.
+
+\chapter{Conclusion and Future Work}
+\label{ch:conclusion}
+\section{Summary of Achievements}
+\section{Limitations}
+\section{Future Directions}
+% TODO: No standalone conclusion in the source PDF.
+}
+
+% ============================================================================
+% Original four references, including the source's relevance notes.
+% Call this instead of the placeholder bibliography in the template.
+% ============================================================================
+\newcommand{\SteeringReferences}{%
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{References}
+\begin{thebibliography}{9}
+\bibitem{steering-scheffe2020}
+P. Scheffe, J. Maczijewski, M. Kloock, A. Kampmann, A. Derks, S. Kowalewski, and B. Alrifaee, ``Networked and Autonomous Model-scale Vehicles for Experiments in Research and Education,'' 2020. arXiv:2004.08364.\par
+\url{https://arxiv.org/abs/2004.08364}\par
+{\small\textit{Relevance}: Sections 5.1--5.3; Ackermann vehicle modeling, small-angle approximation, discretization and parameter identification (Chapters 4--6).}
+
+\bibitem{steering-voros2023}
+I. V\H{o}r\H{o}s, G. Orosz, and D. Tak\'acs, ``On the global dynamics of path-following control of automated passenger vehicles,'' Nonlinear Dynamics, vol. 111, pp. 8235--8252, 2023.\par
+\url{https://doi.org/10.1007/s11071-023-08284-2}\par
+{\small\textit{Relevance}: Section 3.3, Eqs. (28), (30)--(32); hard saturation and the speed-dependent steering-angle limit (Section 6.8).}
+
+\bibitem{steering-polack2018}
+P. Polack, F. Altch\'e, B. d'Andr\'ea-Novel, and A. de La Fortelle, ``Guaranteeing Consistency in a Motion Planning and Control Architecture Using a Kinematic Bicycle Model,'' 2018. arXiv:1804.08290.\par
+\url{https://arxiv.org/abs/1804.08290}\par
+{\small\textit{Relevance}: kinematic-model feasibility and lateral-acceleration constraints in motion planning (Section 6.8).}
+
+\bibitem{steering-werling2010}
+M. Werling, J. Ziegler, S. Kammel, and S. Thrun, ``Optimal trajectory generation for dynamic street scenarios in a Fren\'et Frame,'' in Proc. IEEE International Conference on Robotics and Automation (ICRA), 2010, pp. 987--993.\par
+\url{https://publikationen.bibliothek.kit.edu/en/1000022393}\par
+{\small\textit{Relevance}: polynomial trajectory generation for driving maneuvers (Chapter 8). The report derives its own spatial quintic from the stated endpoint conditions.}
+\end{thebibliography}
+}
+% Default mode prints the six-chapter review. To use the modular commands,
+% define \SteeringDefinitionsOnly before inputting this file (see header).
+\ifdefined\SteeringDefinitionsOnly
+\else
+  \SteeringThesisBody
+\fi
