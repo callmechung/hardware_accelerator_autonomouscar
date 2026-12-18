@@ -1,0 +1,35 @@
+{ "signal": [
+  { "name": "aclk", "wave": "p..........." },
+  { "node": "A..B........" },
+  {},
+  ["in (from sobel)",
+    { "name": "s_axis_tvalid", "wave": "1..........." },
+    { "name": "fc_ready",      "wave": "1......0.1.." },
+    { "name": "hist_ready",    "wave": "1..........." },
+    { "name": "s_axis_tready", "wave": "1......0.1.." },
+    { "name": "s_axis_tdata",  "wave": "=======..===",
+      "data": ["E0","E1","E2","E3","E4","E5","E6","E7","E8","E9"] }
+  ],
+  {},
+  ["histogram branch",
+    { "name": "pix_valid", "wave": "1......0.1.." },
+    { "name": "pix_bin",   "wave": "=======..===",
+      "data": ["b0","b1","b2","b3","b4","b5","b6","b7","b8","b9"] }
+  ],
+  {},
+  ["NMS branch",
+    { "name": "w_valid",       "wave": "x1.........." },
+    { "name": "nms_core out",  "wave": "xx=====..===",
+      "data": ["N0","N1","N2","N3","N4","N5","N6","N7"] },
+    { "name": "m_axis_tvalid", "wave": "0..1........" },
+    { "name": "m_axis_tready", "wave": "1......0.1.." },
+    { "name": "m_axis_tdata",  "wave": "xxx====..===",
+      "data": ["N0","N1","N2","N3","N4","N5","N6"] }
+  ],
+  {},
+  { "name": "nms_en", "wave": "1......0.1.." }
+  ],
+  "edge": [ "A<->B latency 3" ],
+  "head": { "text": "nms_thr, steady state: the stream forks", "tick": 0 },
+  "foot": { "text": "3 = window 1 + nms_core 1 + skid 1" }
+}

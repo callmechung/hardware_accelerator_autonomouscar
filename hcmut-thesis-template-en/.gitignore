@@ -10,3 +10,18 @@
 *.lof
 *.lot
 *.log
+
+# Reference theses and papers from the lab (other students' work, ~226 MB): local only
+DATN-thamkhao/
+
+# Other LaTeX build outputs
+*.bcf
+*.run.xml
+*.xdv
+*.lol
+*.loa
+*.nav
+*.snm
+*.vrb
+*.synctex(busy)
+*.auxlock

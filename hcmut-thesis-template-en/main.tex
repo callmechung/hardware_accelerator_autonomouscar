@@ -79,6 +79,18 @@
 \input{chapters/ch5_experiments_evaluation}
 \input{chapters/ch6_conclusion}
 
+% --- 4. Appendices ---
+\clearpage
+\appendix
+% The class hardcodes "CHAPTER" in its chapter title format; override it here
+% for the appendices only, so the class file itself is left untouched.
+\titleformat{\chapter}[display]
+  {\normalfont\bfseries\centering\fontsize{16}{20}\selectfont}
+  {APPENDIX \thechapter}
+  {8pt}
+  {\fontsize{16}{20}\selectfont}
+\input{appendix/A_interfaces}
+
 % --- 4. References ---
 \clearpage
 \addcontentsline{toc}{chapter}{References}

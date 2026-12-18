@@ -1,0 +1,1237 @@
+% =========== 4.4 Lane-Detection Pipeline Implementation ===========
+\section{Lane-Detection Pipeline Implementation}
+\label{sec:fpga-impl}
+
+Building on the algorithmic specification in Section~\ref{sec:fpga-pipeline},
+this section details the RTL realization of the lane-detection pipeline on the
+KV260 programmable logic and its integration with the processing system. All
+module, signal, and parameter identifiers match the RTL sources. The section
+establishes shared RTL conventions (Section~\ref{sec:fpga-rtl-org}) and reused
+streaming blocks (Section~\ref{sec:fpga-shared}), details the five IP cores
+(Sections~\ref{sec:fpga-impl-gray}--\ref{sec:fpga-impl-hough}), and closes with
+system integration, PS-side software, and verification
+(Sections~\ref{sec:fpga-integration}--\ref{sec:fpga-verif}). Complete module
+port lists are collected in Appendix~\ref{app:interfaces}, and measured results
+are reported in Chapter~\ref{ch:experiments_evaluation}.
+
+
+% =========== 4.4.1 RTL Organization and Conventions ===========
+\subsection{RTL Organization and Conventions}
+\label{sec:fpga-rtl-org}
+
+\textbf{Module hierarchy.} Each IP core follows a two-language hierarchy
+(Table~\ref{tab:fpga-hierarchy}): a top-level Verilog wrapper referenced by the
+Vivado block design (Section~\ref{sec:fpga-integration}), enclosing
+SystemVerilog submodules that implement all logic. Wrapper ports use plain
+vectors so Vivado groups them into AXI4-Stream and AXI4-Lite interfaces. The
+Sobel and hysteresis wrappers also generate the shared pipeline enable
+directly, whereas the NMS core places this assembly inside \texttt{nms\_thr}.
+
+\begin{table}[H]
+    \centering
+    \caption{Module hierarchy of the lane-detection IP cores.}
+    \label{tab:fpga-hierarchy}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Wrapper (Verilog)} & \textbf{Level 2 (SystemVerilog)} & \textbf{Level 3 (SystemVerilog)} \\
+        \midrule
+        \texttt{gray\_converter}  & \texttt{skid\_buffer} ($\times 2$), \texttt{gray\_core} & --- \\
+        \texttt{sobel\_wrapper}   & \texttt{frame\_ctrl}, \texttt{line\_buffer}, \texttt{window}, & --- \\
+                                  & \texttt{sobel\_core}, \texttt{skid\_buffer}               &     \\
+        \texttt{nms\_wrapper}     & \texttt{nms\_thr} & \texttt{frame\_ctrl}, \texttt{line\_buffer}, \texttt{window}, \texttt{nms\_core}, \texttt{thr\_histogram}, \texttt{thr\_otsu} (with \texttt{mul\_chunk} $\times 3$), \texttt{skid\_buffer} \\
+        \texttt{hys\_wrapper}     & \texttt{hys\_double\_thr}, \texttt{frame\_ctrl},          & --- \\
+                                  & \texttt{hys\_core}, \texttt{skid\_buffer}                 &     \\
+        \texttt{hough\_wrapper}   & \texttt{hough\_core} & \texttt{hough\_fifo}, \texttt{hough\_lane} ($\times 45$), \texttt{hough\_peak}, \texttt{hough\_axil}; package \texttt{hough\_pkg} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Clock, reset, and flow control.} All modules share one clock
+(\texttt{aclk}) and an asynchronous active-low reset (\texttt{aresetn}), coded
+as \texttt{always\_ff @(posedge aclk or negedge aresetn)}. Following AMD reset
+guidelines\footnote{AMD (Xilinx), \textit{Get Smart About Reset: Think Local,
+Not Global (WP272)}.}, reset applies only to control state (valid bits, FSM
+states, counters, and flags) and registers with defined initial values
+(thresholds, Hough outputs, and the register map). Pipeline datapath registers
+and memories omit reset to enable DSP slice and Block RAM
+inference\footnote{AMD, \textit{UltraScale Architecture Memory Resources User
+Guide (UG573)}; AMD, \textit{Vivado Design Suite User Guide: Synthesis
+(UG901)}, v2025.1, Ch.~HDL Coding Techniques (Simple Dual-Port Block RAM with
+Single Clock).}; valid and border flags mask stale values until real data
+arrives, with \texttt{skid\_buffer} as the sole exception that also clears its
+two data registers. Stream ports follow the AXI4-Stream
+\texttt{tvalid}/\texttt{tready} handshake, and each core advances or stalls its
+internal pipeline through a single shared enable (\texttt{!p\_valid | p\_ready}).
+
+\textbf{Memories.} All on-chip memories---from line buffers to Hough
+accumulators---are inferred from synchronous-read RTL arrays annotated with
+\texttt{(* ram\_style = "block" *)}, rather than instantiated from vendor IP.
+
+\textbf{Language constructs and naming.} SystemVerilog modules use
+\texttt{logic}, \texttt{always\_ff} and \texttt{always\_comb}, enumerated FSM
+states, packed multidimensional arrays for windows, and elaboration-time
+\texttt{\$error} guards for unsupported parameters (e.g., weight sum
+$\neq 2^{16}$ in \texttt{gray\_core} or $W < 3$ in \texttt{hys\_core}); shared
+Hough constants, lookup tables, and the packed peak type reside in
+\texttt{hough\_pkg}. Naming uses \texttt{s\_axis\_*} and \texttt{m\_axis\_*}
+for streams, \texttt{s\_axi\_*} for AXI4-Lite, \texttt{u\_*} for instances,
+uppercase parameters (\texttt{W}, \texttt{H}, \texttt{DATA\_W}), and
+stage-prefixed pipeline registers (e.g., \texttt{v2\_addr}, \texttt{s2\_row}).
+
+
+
+% =========== 4.4.2 Shared Streaming Blocks ===========
+\subsection{Shared Streaming Blocks}
+\label{sec:fpga-shared}
+% skid_buffer, frame_ctrl, line_buffer, window.
+
+Four modules are reused across multiple pipeline stages: \texttt{skid\_buffer},
+\texttt{frame\_ctrl}, \texttt{line\_buffer}, and \texttt{window}
+(Table~\ref{tab:fpga-shared-inst}). Only \texttt{frame\_ctrl} and
+\texttt{line\_buffer} depend on the frame width $W = 1280$; hysteresis omits
+\texttt{line\_buffer} and \texttt{window} for the feedback requirements
+detailed in Section~\ref{sec:fpga-impl-hys-core}.
+
+\begin{table}[H]
+    \centering
+    \caption{Instances of the shared streaming blocks.}
+    \label{tab:fpga-shared-inst}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Block} & \textbf{Core} & \textbf{Configuration} & \textbf{Result} \\
+        \midrule
+        \texttt{skid\_buffer} & Grayscale, input  & $B = 4$, $u = 1$  & $W_{\text{bus}} = 44$ \\
+                              & Grayscale, output & $B = 1$, $u = 1$  & $W_{\text{bus}} = 14$ \\
+                              & Sobel, output     & $B = 2$, $u = 1$  & $W_{\text{bus}} = 24$ \\
+                              & NMS, output       & $B = 2$, $u = 12$ & $W_{\text{bus}} = 35$ \\
+                              & Hysteresis, output& $B = 1$, $u = 1$  & $W_{\text{bus}} = 14$ \\
+        \midrule
+        \texttt{frame\_ctrl}  & Sobel      & \texttt{DATA\_W} $= 8$  & Grayscale intensity \\
+                              & NMS        & \texttt{DATA\_W} $= 13$ & Magnitude and sector index \\
+                              & Hysteresis & \texttt{DATA\_W} $= 2$  & Two-bit threshold label \\
+        \midrule
+        \texttt{line\_buffer} & Sobel & \texttt{DATA\_W} $= 8$  & $16$-bit entry, $20\,480$ bits \\
+                              & NMS   & \texttt{DATA\_W} $= 13$ & $26$-bit entry, $33\,280$ bits \\
+        \midrule
+        \texttt{window}       & Sobel & \texttt{DATA\_W} $= 8$, reflect-101 & $144$ unreset bits \\
+                              & NMS   & \texttt{DATA\_W} $= 13$, zero       & $234$ unreset bits \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+% ----------- 4.4.2.1 Skid Buffer -----------
+\subsubsection{Skid Buffer}
+\label{sec:fpga-skid}
+
+\texttt{skid\_buffer} registers both the forward (\texttt{tvalid}/payload) and
+reverse (\texttt{tready}) paths at stage boundaries while absorbing one
+in-flight beat under backpressure\footnote{C.~E.~LaForest, ``Pipeline Skid
+Buffer,'' \textit{FPGA Design Elements}, GateForge Consulting, Ltd., available
+at \url{https://fpgacpu.ca/fpga/Pipeline_Skid_Buffer.html}; ZipCPU, ``Building
+a Skid Buffer for AXI processing,'' May 22, 2019, available at
+\url{https://zipcpu.com/blog/2019/05/22/skidbuffer.html}; M.~Abbas and V.~Betz,
+``Latency Insensitive Design Styles for FPGAs,'' \textit{28th International
+Conference on Field Programmable Logic and Applications (FPL)}, Dublin,
+Ireland, 2018; AMD, \textit{AXI4-Stream Infrastructure IP Suite v3.0: LogiCORE
+IP Product Guide (PG085)}, May 24, 2023.}. Each core instantiates one buffer on
+its output, except grayscale (which adds a 4-byte input buffer for AXI DMA
+words\footnote{AMD, \textit{AXI DMA v7.1: LogiCORE IP Product Guide (PG021)},
+Ch.~3 (one contiguous frame per packet, terminated by a single assertion of
+\texttt{tlast}).}) and Hough (which terminates into AXI4-Lite registers;
+Section~\ref{sec:fpga-impl-hough}). Port definitions appear in
+Table~\ref{tab:fpga-skid-ports}\footnote{Arm, \textit{AMBA 4 AXI4-Stream
+Protocol Specification (ARM IHI 0051A)}, 2010, Ch.~2 (Secs.~2.3--2.5 and 2.8).};
+internally, all seven payload and sideband signals pack into a single
+opaque vector (RTL \texttt{localparam W}) of width
+\begin{equation}
+    W_{\text{bus}} = 8B + 2B + 1 + i + d + u,
+    \label{eq:fpga-skid-width}
+\end{equation}
+where $B$ is the data width in bytes, $i = d = 1$ (\texttt{tid},
+\texttt{tdest}), and $u$ is the \texttt{tuser} width
+(Table~\ref{tab:fpga-shared-inst}).
+
+\textbf{Architecture and FSM.} Two $W_{\text{bus}}$-bit registers form the
+datapath (Figure~\ref{fig:fpga-skid-arch}): \texttt{buffer\_data} drives
+\texttt{m\_axis} directly, while \texttt{skid\_data} captures the in-flight
+beat on backpressure. A three-state Moore FSM (\textsc{Empty}, \textsc{One},
+\textsc{Full}; Figure~\ref{fig:fpga-skid-fsm}, Table~\ref{tab:fpga-skid-fsm})
+drives \texttt{m\_axis\_tvalid = (state != EMPTY)} and registers
+\texttt{s\_axis\_tready} from the \textit{next} state
+(\texttt{tready\_reg <= (next\_state != FULL)}), closing the slave port one
+cycle earlier upon entering \textsc{Full} to prevent data loss. In steady state
+(\textsc{One}), the buffer sustains one beat per clock cycle with one cycle of
+latency.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/skid_buffer_architecture.png}
+    \caption{Skid buffer architecture.}
+    \label{fig:fpga-skid-arch}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/drawio/skid_buffer_FSM.png}
+    \caption{Skid buffer state diagram.}
+    \label{fig:fpga-skid-fsm}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{State transitions of the skid buffer.}
+    \label{tab:fpga-skid-fsm}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{State} & \textbf{Condition} & \textbf{Next} & \textbf{Action} \\
+        \midrule
+        \textsc{Empty} & Beat accepted (\texttt{in\_hs})                     & \textsc{One}   & \texttt{buffer\_data <= s\_payload} \\
+        \textsc{One}   & \texttt{in\_hs \&\& out\_hs}                         & \textsc{One}   & \texttt{buffer\_data <= s\_payload} \\
+        \textsc{One}   & \texttt{in\_hs \&\& !out\_hs} (backpressure)         & \textsc{Full}  & \texttt{skid\_data <= s\_payload} \\
+        \textsc{One}   & \texttt{!in\_hs \&\& out\_hs} (drain)                & \textsc{Empty} & --- \\
+        \textsc{Full}  & \texttt{out\_hs} (resume)                            & \textsc{One}   & \texttt{buffer\_data <= skid\_data} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+
+% ----------- 4.4.2.2 Frame Controller -----------
+\subsubsection{Frame Controller}
+\label{sec:fpga-frame-ctrl}
+
+\texttt{frame\_ctrl} sequences the three $3 \times 3$ stages---Sobel
+(Section~\ref{sec:fpga-impl-sobel}), NMS (Section~\ref{sec:fpga-impl-nms}), and
+hysteresis (Section~\ref{sec:fpga-impl-hys})---configured by $W$ and
+\texttt{DATA\_W} (Tables~\ref{tab:fpga-shared-inst}
+and~\ref{tab:fpga-fc-ports}). Because the stream carries no coordinates
+(Section~\ref{sec:fpga-data-conv}), the module counts accepted beats to
+generate \texttt{push}, line-buffer column addresses, and window border
+flags\footnote{D.~G.~Bailey, \textit{Design for Embedded Image Processing on
+FPGAs}, 2nd ed., Wiley, 2023, Sec.~1.7.4, Sec.~2.2.1 (Fig.~2.12), and
+Sec.~9.1.1 (Fig.~9.7).}.
+
+\textbf{Architecture and FSM.} Figure~\ref{fig:fpga-fc-arch} shows the four
+internal blocks:
+\begin{itemize}
+    \item \textbf{Handshake multiplexers:} In \textsc{Priming} and
+    \textsc{Running}, \texttt{push = en \&\& frame\_valid} and
+    \texttt{frame\_ready = push}; in \textsc{Padding} and \textsc{Flushing},
+    \texttt{push = en} and \texttt{frame\_ready = 0} so internal pushes drain
+    the final row with the input port closed.
+    \item \textbf{Counters and addresses:} Column counter \texttt{col\_x} wraps
+    at \texttt{X\_LAST} ($W - 1$), while 2-bit row counter \texttt{row\_y}
+    increments on each wrap and saturates at $3$. Write address
+    \texttt{wr\_col} equals \texttt{col\_x}, and look-ahead read address
+    \texttt{rd\_col} equals $(\texttt{col\_x} + 1) \bmod W$.
+    \item \textbf{FSM and flag decoder:} The four-state FSM
+    (Figure~\ref{fig:fpga-fc-fsm}, Table~\ref{tab:fpga-fc-fsm}) sequences
+    priming, steady-state streaming, truncated-row padding (\textsc{Padding}),
+    and final-row draining (\textsc{Flushing}, ended by \texttt{last\_flush}
+    which resets the counters). Combinational logic derives the seven window
+    flags (Table~\ref{tab:fpga-fc-flags}); all force low when
+    \texttt{push = 0}. Because the window center lags the written pixel by one
+    row and one column, the first and last image columns align with $x = 1$ and
+    $x = 0$, respectively.
+    \item \textbf{Error detector:} Sticky \texttt{frame\_err} latches if
+    \texttt{frame\_tlast} arrives when $\texttt{col\_x} \neq \texttt{X\_LAST}$
+    or $\texttt{row\_y} = 0$; it is diagnostic only, as \textsc{Padding} and
+    \textsc{Flushing} restore alignment automatically.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/frame_ctrl_architecture.png}
+    \caption{Frame controller architecture.}
+    \label{fig:fpga-fc-arch}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/drawio/frame_ctrl_FSM.png}
+    \caption{Frame controller state diagram.}
+    \label{fig:fpga-fc-fsm}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{State transitions of the frame controller (all qualified by
+    \texttt{push = 1}).}
+    \label{tab:fpga-fc-fsm}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X l}
+        \toprule
+        \textbf{State} & \textbf{Condition} & \textbf{Next} \\
+        \midrule
+        \textsc{Priming}  & \texttt{!frame\_tlast \&\& col\_x == 0 \&\& row\_y == 1} & \textsc{Running}  \\
+        \textsc{Priming}  & \texttt{frame\_tlast \&\& col\_x != X\_LAST}             & \textsc{Padding}  \\
+        \textsc{Priming}  & \texttt{frame\_tlast \&\& col\_x == X\_LAST}             & \textsc{Flushing} \\
+        \textsc{Running}  & \texttt{frame\_tlast \&\& col\_x != X\_LAST}             & \textsc{Padding}  \\
+        \textsc{Running}  & \texttt{frame\_tlast \&\& col\_x == X\_LAST}             & \textsc{Flushing} \\
+        \textsc{Padding}  & \texttt{col\_x == X\_LAST}                               & \textsc{Flushing} \\
+        \textsc{Flushing} & \texttt{last\_flush} (final row completed)               & \textsc{Priming}  \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Window flags generated by the frame controller ($x = \texttt{col\_x}$,
+    $y = \texttt{row\_y}$).}
+    \label{tab:fpga-fc-flags}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Flag} & \textbf{Asserted when (\texttt{push = 1})} & \textbf{Center position} \\
+        \midrule
+        \texttt{win\_valid} & $(x \geq 1 \land y \geq 1) \lor (x = 0 \land y \geq 2)$ & Inside frame \\
+        \texttt{win\_top}   & $(y = 1) \lor (x = 0 \land y = 2)$                      & First row \\
+        \texttt{win\_bot}   & \textsc{Flushing} and $(\texttt{last\_flush} \lor x \neq 0)$ & Last row \\
+        \texttt{win\_left}  & $x = 1$                                                 & First column \\
+        \texttt{win\_right} & $x = 0$                                                 & Last column \\
+        \texttt{win\_sof}   & \texttt{win\_top} and \texttt{win\_left}                & First pixel \\
+        \texttt{win\_eof}   & \texttt{win\_bot} and \texttt{win\_right}               & Last pixel \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+
+% ----------- 4.4.2.3 Line Buffer -----------
+\subsubsection{Line Buffer}
+\label{sec:fpga-line-buf}
+
+\texttt{line\_buffer} caches rows $r-2$ and $r-1$ ahead of \texttt{window} in
+Sobel and NMS (Tables~\ref{tab:fpga-shared-inst}
+and~\ref{tab:fpga-lb-ports})\footnote{D.~G.~Bailey, \textit{Design for Embedded
+Image Processing on FPGAs}, 2nd ed., Wiley, 2023, Sec.~4.2.3 (Figs.~4.14--4.15)
+and Sec.~5.4.1 (Fig.~5.13).}. It packs $\{\texttt{top},\; \texttt{mid}\}$ into
+a single $W \times (2\cdot\texttt{DATA\_W})$ simple dual-port Block RAM
+inferred by synthesis (post-implementation utilization is reported in
+Chapter~\ref{ch:experiments_evaluation}).
+
+\textbf{Architecture and operation.} Figure~\ref{fig:fpga-lb-arch} shows the
+synchronous datapath. On each rising edge of \texttt{aclk} with
+\texttt{push\_en = 1} at column $x$, two non-blocking accesses execute
+concurrently:
+\begin{itemize}
+    \item \textbf{Look-ahead read:} Entry \texttt{rd\_col} ($(x+1) \bmod W$)
+    loads into $\{\texttt{top},\; \texttt{mid}\}$, absorbing the 1-cycle Block
+    RAM latency so rows $r-2$ and $r-1$ align with the next incoming pixel.
+    \item \textbf{Row-shift write:} $\{\texttt{mid},\; \texttt{data\_in}\}$
+    writes to \texttt{wr\_col} ($x$), promoting row $r-1$ to future
+    \texttt{top} and storing row $r$ as future \texttt{mid}.
+\end{itemize}
+Because \texttt{rd\_col} leads \texttt{wr\_col} by one column, the two ports
+never collide for $W \ge 2$; when \texttt{push\_en = 0}, \texttt{top} and
+\texttt{mid} hold their values.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/drawio/lb_architecture.png}
+    \caption{Line buffer architecture.}
+    \label{fig:fpga-lb-arch}
+\end{figure}
+
+
+% ----------- 4.4.2.4 Window -----------
+\subsubsection{Window}
+\label{sec:fpga-window}
+
+\texttt{window} shifts the incoming vertical column
+$\{\texttt{top\_line},\; \texttt{mid\_line},\; \texttt{push\_data}\}$ into a
+registered $3 \times 3$ packed neighborhood and applies border substitution in
+Sobel (\texttt{ZERO\_BORDER = 0}, reflect-101) and NMS
+(\texttt{ZERO\_BORDER = 1}, zero); ports and instances appear in
+Tables~\ref{tab:fpga-win-ports} and~\ref{tab:fpga-shared-inst}. Because
+\texttt{ZERO\_BORDER} is resolved at elaboration time, synthesis retains only
+the active branch.
+
+\textbf{Architecture and operation.} Both the internal shift buffer
+\texttt{raw} and output register \texttt{window} are unreset 3-D packed arrays
+(\texttt{logic [2:0]\allowbreak [2:0]\allowbreak [DATA\_W-1:0]};
+Figure~\ref{fig:fpga-win-arch}): row~\texttt{2} holds $r-2$, \texttt{1} holds
+$r-1$, and \texttt{0} holds $r$, while column~\texttt{2} receives the newest
+pixel ($c$) down to column~\texttt{0} ($c-2$). Combinationally, the shifted
+rows $\{\texttt{in}_k,\; \texttt{raw}[k][2:1]\}$ ($k \in \{0, 1, 2\}$) pass
+through separable border substitution---vertical before horizontal
+(Table~\ref{tab:fpga-win-border})---resolving all four corners without extra
+logic. On \texttt{push\_en = 1}, \texttt{raw} latches the unmodified shift so
+border values never corrupt subsequent columns, while \texttt{window} latches
+the border-substituted output (1-cycle latency). Independently,
+\texttt{w\_valid}, \texttt{w\_sof}, and \texttt{w\_eof} register on
+\texttt{en = 1} with asynchronous reset; this remains aligned because
+\texttt{frame\_ctrl}'s \texttt{push} already includes \texttt{en} and forces
+all \texttt{win\_*} flags low whenever \texttt{push = 0}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/lane/drawio/window_architecure.png}
+    \caption{Window architecture.}
+    \label{fig:fpga-win-arch}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Border substitution rules implemented in \texttt{window}
+    (vertical before horizontal).}
+    \label{tab:fpga-win-border}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Border flag} & \textbf{\texttt{ZERO\_BORDER = 1} (Zero)} & \textbf{\texttt{ZERO\_BORDER = 0} (Reflect-101)} \\
+        \midrule
+        \texttt{win\_top}   & $\texttt{row\_2} \leftarrow 0$ & $\texttt{row\_2} \leftarrow \texttt{row\_0}$ \\
+        \texttt{win\_bot}   & $\texttt{row\_0} \leftarrow 0$ & $\texttt{row\_0} \leftarrow \texttt{row\_2}$ \\
+        \texttt{win\_left}  & $\texttt{row}_k[0] \leftarrow 0,\; k \in \{0,1,2\}$ & $\texttt{row}_k[0] \leftarrow \texttt{row}_k[2],\; k \in \{0,1,2\}$ \\
+        \texttt{win\_right} & $\texttt{row}_k[2] \leftarrow 0,\; k \in \{0,1,2\}$ & $\texttt{row}_k[2] \leftarrow \texttt{row}_k[0],\; k \in \{0,1,2\}$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+
+
+% =========== 4.4.3 Grayscale Converter ===========
+\subsection{Grayscale Converter}
+\label{sec:fpga-impl-gray}
+
+\texttt{gray\_converter} realizes Equation~\eqref{eq:fpga-gray} with the
+$Q0.16$ weights of Table~\ref{tab:fpga-gray-bitwidth} as a four-stage pipeline
+without division, rounding hardware, or saturation logic. Module parameters
+\texttt{COEF\_R}, \texttt{COEF\_G}, and \texttt{COEF\_B} (defaulting to
+BT.709; BT.601 selectable without datapath changes) are checked at elaboration
+time ($\texttt{SUM} = 2^{16}$). Ports appear in
+Table~\ref{tab:fpga-gray-ports}; \texttt{u\_skid\_in} (4~bytes) and
+\texttt{u\_skid\_out} (1~byte) isolate both boundaries. The 32-bit input packs
+$\{\text{pad}, R, B, G\}$ (Section~\ref{sec:fpga-ps-sw}), discarding the pad
+byte; the 1-bit \texttt{tuser} ports support standalone use and are unused in
+the integrated chain (Table~\ref{tab:fpga-data-conv}).
+
+\textbf{Architecture and datapath.} Figure~\ref{fig:fpga-gray-arch} and
+Table~\ref{tab:fpga-gray-stages} map the computation onto stages S1--S4 inside
+\texttt{gray\_core}, with one multiply or accumulation step per stage while a
+parallel 4-bit shift register (\texttt{valid\_bit}) and sideband pipeline carry
+\texttt{tuser}/\texttt{tlast}. All products widen to $24$~bits (green peaks at
+$255 \times 46\,871 = 11\,952\,105$). In S4, the accumulator reaches at most
+\begin{equation}
+    255 \times (C_R + C_G + C_B) + 2^{15} = 255 \times 2^{16} + 2^{15}
+    = 16\,744\,448 < 2^{24},
+    \label{eq:fpga-gray-max}
+\end{equation}
+leaving $32\,768$ counts of headroom without saturation; division by $2^{16}$
+reduces to slicing bits~\texttt{[23:16]}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/gray_converter_arch.png}
+    \caption{Grayscale converter architecture.}
+    \label{fig:fpga-gray-arch}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Pipeline stages of the grayscale core.}
+    \label{tab:fpga-gray-stages}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X c}
+        \toprule
+        \textbf{Stage} & \textbf{Operation} & \textbf{Width} \\
+        \midrule
+        S1 & Unpack \texttt{rgb\_pixel[23:0]} into $R$, $B$, $G$ & $3 \times 8$ \\
+        S2 & Multiply each channel by \texttt{COEF\_*}           & $3 \times 24$ \\
+        S3 & Add $R + B$; pass $G$ product through               & $24$ \\
+        S4 & Add $(R{+}B) + G + 2^{15}$, slice \texttt{[23:16]} & $24 \to 8$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Timing.} A single enable (\texttt{en = !valid\_bit[3] | gray\_ready})
+gates S1--S4 and drives \texttt{rgb\_ready}, freezing all stages in the same
+cycle under backpressure (Figure~\ref{fig:fpga-gray-wave}). End-to-end latency
+is six cycles ($1$ in \texttt{u\_skid\_in}, $4$ in \texttt{gray\_core}, $1$ in
+\texttt{u\_skid\_out}) at one pixel per clock.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/gray_pipeline.png}
+    \caption{Grayscale core pipeline and stall.}
+    \label{fig:fpga-gray-wave}
+\end{figure}
+
+
+% =========== 4.4.4 Sobel IP ===========
+\subsection{Sobel IP}
+\label{sec:fpga-impl-sobel}
+
+\texttt{sobel\_wrapper} implements the kernels, $L_1$ magnitude, and four
+orientation sectors of Section~\ref{sec:fpga-sobel} without multipliers. Ports
+appear in Table~\ref{tab:fpga-sobel-ports}: \texttt{s\_axis\_tuser} is omitted
+because \texttt{frame\_ctrl} regenerates frame markers internally, and the
+16-bit output packs $\{3\text{'b000},\; \mathit{dir}[1{:}0],\; G[10{:}0]\}$
+(Table~\ref{tab:fpga-data-conv}).
+
+\textbf{Wrapper and core architecture.} Figure~\ref{fig:fpga-sobel-wrap} shows
+the assembly of \texttt{frame\_ctrl}, \texttt{line\_buffer}, \texttt{window}
+(\texttt{ZERO\_BORDER = 0}), \texttt{sobel\_core}, and a 2-byte
+\texttt{u\_skid\_out}; no input skid buffer is needed because
+\texttt{gray\_converter} presents a registered output. The $3 \times 3$ window
+crosses the Verilog wrapper as a flat 72-bit vector. Inside
+\texttt{sobel\_core} (Figure~\ref{fig:fpga-sobel-core}), stage~1 registers the
+signed gradients \texttt{gx} and \texttt{gy}, combinational logic derives
+magnitude and sector, and stage~2 registers the packed 16-bit \texttt{pixel}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/sobel_wrapper_arch.png}
+    \caption{Sobel IP architecture.}
+    \label{fig:fpga-sobel-wrap}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/sobel_core_arch.png}
+    \caption{Sobel core architecture.}
+    \label{fig:fpga-sobel-core}
+\end{figure}
+
+\textbf{Multiplier-free RTL arithmetic.}
+\begin{itemize}
+    \item \textbf{Kernels and sign convention:} Weights $\{1, 2, 1\}$ in
+    Equation~\eqref{eq:fpga-sobel-kernels} reduce to 1-bit wire shifts and
+    two's-complement negation (six-term signed sums). Placing positive weights
+    on the left column computes $-G_x$ and $+G_y$, leaving magnitudes unchanged
+    while diagonal sector selection (Table~\ref{tab:fpga-nms-dir}) tests
+    opposite sign bits (\texttt{sx = gx[10] \^{} gy[10]}).
+    \item \textbf{Bit widths:} Because $|G_x|, |G_y| \le 1020 < 1024$, 11-bit
+    signed registers never hit $-1024$; each absolute value therefore inverts
+    and increments only the lower 10~bits, and summing them yields 11-bit
+    unsigned $G$ without saturation.
+    \item \textbf{Shift-and-add $\tan 22.5^{\circ}$:} Truncating the $Q0.16$
+    expansion of $27\,146 \approx 2^{16}\tan 22.5^{\circ}$,
+    \begin{equation}
+        27\,146 \cdot 2^{-16}
+        = 2^{-2} + 2^{-3} + 2^{-5} + 2^{-7} + 2^{-13} + 2^{-15},
+        \label{eq:fpga-sobel-tan-exact}
+    \end{equation}
+    to its four leading terms,
+    \begin{equation}
+        \tan 22.5^{\circ} \approx 2^{-2} + 2^{-3} + 2^{-5} + 2^{-7} = 0.4140625,
+        \label{eq:fpga-sobel-tan}
+    \end{equation}
+    computes \texttt{tangx} and \texttt{tangy} with three shift-and-add
+    operations ($0.0074^{\circ}$ boundary shift, to $22.4926^{\circ}$).
+\end{itemize}
+
+\textbf{Timing.} A single enable (\texttt{sobel\_en = !p\_valid | p\_ready})
+gates \texttt{frame\_ctrl}, \texttt{window}, and \texttt{sobel\_core} together.
+After priming, the IP sustains one pixel per cycle with four cycles of latency
+($1$ in \texttt{window}, $2$ in \texttt{sobel\_core}, $1$ in
+\texttt{u\_skid\_out}; Figure~\ref{fig:fpga-sobel-wave}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/sobel_pipeline.png}
+    \caption{Sobel IP pipeline and stall.}
+    \label{fig:fpga-sobel-wave}
+\end{figure}
+
+
+% =========== 4.4.5 NMS and Otsu Threshold IP ===========
+\subsection{NMS and Otsu Threshold IP}
+\label{sec:fpga-impl-nms}
+
+\texttt{nms\_wrapper} instantiates \texttt{nms\_thr} (parameters \texttt{W} $= 1280$,
+\texttt{T\_INIT} $= 0$) to run non-maximum suppression
+(Section~\ref{sec:fpga-nms}) and Otsu threshold search
+(Section~\ref{sec:fpga-otsu}) in parallel on a single input stream. Ports appear
+in Table~\ref{tab:fpga-nms-ports}: \texttt{s\_axis\_tuser} is omitted as in
+Sobel, \texttt{nms\_err} exposes \texttt{frame\_ctrl}'s sticky error flag, and
+the 12-bit \texttt{m\_axis\_tuser} packs $\{\texttt{t\_high\_next}[10{:}0],\;
+\texttt{p\_sof}\}$ inline so the computed threshold stays aligned with the frame
+it governs.
+
+\textbf{Top-level assembly.} Inside \texttt{nms\_thr}
+(Figure~\ref{fig:fpga-nms-wrap}), the incoming stream forks into two branches:
+\begin{itemize}
+    \item \textbf{Suppression branch:} Reuses \texttt{frame\_ctrl},
+    \texttt{line\_buffer}, and \texttt{window} (\texttt{DATA\_W} $= 13$,
+    \texttt{ZERO\_BORDER} $= 1$; Table~\ref{tab:fpga-shared-inst}) on
+    \texttt{s\_axis\_tdata[12:0]}, feeding \texttt{nms\_core} and a 2-byte
+    \texttt{u\_skid\_out} ($u = 12$). All registers in this branch share one
+    enable, \texttt{nms\_en = !p\_valid | p\_ready}.
+    \item \textbf{Threshold branch:} Taps the 10-bit bin index
+    \texttt{pix\_bin = s\_axis\_tdata[10:1]} ($L_1 \gg 1$) into
+    \texttt{thr\_histogram} and \texttt{thr\_otsu}.
+\end{itemize}
+To keep both branches lockstep, \texttt{s\_axis\_tready = fc\_ready \& hist\_ready},
+\texttt{u\_frame\_ctrl} sees \texttt{frame\_valid = s\_axis\_tvalid \& hist\_ready},
+and the histogram counts only accepted beats
+(\texttt{pix\_valid = s\_axis\_tvalid \& s\_axis\_tready}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/nms_thr_arch.png}
+    \caption{NMS and threshold IP architecture.}
+    \label{fig:fpga-nms-wrap}
+\end{figure}
+
+\subsubsection{Suppression Core}
+\label{sec:fpga-impl-nms-core}
+
+\texttt{nms\_core} (Figure~\ref{fig:fpga-nms-core}) is a single registered stage
+gated by \texttt{nms\_en}. Combinationally, a 4:1 multiplexer selects the
+neighbor pair indexed by the center cell's 2-bit sector
+\texttt{window[1][1][12:11]} (discarding neighbor sector bits), two asymmetric
+comparators (\texttt{centre > first} and \texttt{centre >= second}) implement
+Equation~\eqref{eq:fpga-nms-keep}, and a 2:1 multiplexer selects either
+\texttt{centre} or zero. On \texttt{nms\_en = 1}, the output register latches
+\texttt{pixel = \{5'b0, keep ? centre : 11'd0\}} alongside \texttt{p\_valid},
+\texttt{p\_sof}, and \texttt{p\_eof}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/nms_core_arch.png}
+    \caption{Suppression core architecture.}
+    \label{fig:fpga-nms-core}
+\end{figure}
+
+\subsubsection{Histogram}
+\label{sec:fpga-impl-hist}
+
+\texttt{thr\_histogram} (Figure~\ref{fig:fpga-hist}) accumulates a $766$-bin
+histogram ($N_{\text{bins}} = 766$, $20$-bit counts for up to $921\,600$ pixels)
+in a simple dual-port \texttt{READ\_FIRST} Block RAM alongside two frame
+accumulators (\texttt{total\_n}, 20-bit; \texttt{total\_s}, 30-bit).
+
+\textbf{Hazard forwarding and FSM.} A read-increment-write cycle spans two clock
+edges (Stage~0 read, Stage~1 write-back via \texttt{last\_addr} and
+\texttt{last\_valid}). When consecutive accepted beats hit the same bin
+(\texttt{hit\_wr = (cur\_stage == COUNT) \&\& pix\_valid \&\& last\_valid \&\&
+(pix\_bin == last\_addr)}), the read port is skipped
+(\texttt{read\_enable = pix\_valid \&\& !hit\_wr}) and \texttt{fwd\_data}
+supplies the incremented count to the next cycle, sustaining one pixel per clock.
+A four-state FSM sequences operation:
+\begin{itemize}
+    \item \textsc{Init}: Zeroes all $766$ bins after reset
+    (\texttt{hist\_ready = 0}).
+    \item \textsc{Count}: Asserts \texttt{hist\_ready = 1}, updates the BRAM and
+    frame accumulators on \texttt{pix\_valid}, and exits on
+    \texttt{pix\_valid \&\& pix\_eof}.
+    \item \textsc{Drain}: Writes back the final pixel in one cycle and asserts
+    the 1-cycle \texttt{scan\_start} pulse.
+    \item \textsc{Scan}: Streams \texttt{bin\_idx} ($0\text{--}765$) and
+    \texttt{bin\_cnt} to \texttt{thr\_otsu} under \texttt{bin\_valid}/\texttt{scan\_ready},
+    simultaneously writing zero to each read address so subsequent frames need
+    no clear pass; on the final handshake (\texttt{bin\_last}), \texttt{total\_n}
+    and \texttt{total\_s} reset to zero and the FSM returns to \textsc{Count}.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/thr_histogram_arc.png}
+    \caption{Histogram architecture.}
+    \label{fig:fpga-hist}
+\end{figure}
+
+\subsubsection{Threshold Search}
+\label{sec:fpga-impl-otsu}
+
+\texttt{thr\_otsu} (Figure~\ref{fig:fpga-otsu-arch}) evaluates
+Equation~\eqref{eq:fpga-otsu-obj} without division by cross-multiplying
+numerator and denominator against the incumbent best using strict inequality
+(\texttt{lhs > rhs}, keeping the earliest bin on ties).
+
+\textbf{Datapath and chunked multipliers.} A pipelined DSP multiplier
+(\texttt{MREG}/\texttt{PREG}) computes the 30-bit weighted bin term
+\texttt{cur\_t * cur\_cnt}, while three parallel \texttt{mul\_chunk} instances
+handle all wide products. Each \texttt{mul\_chunk} uses a single DSP48E2
+($24 \times 16$-bit chunks, up to $96 \times 48 \to 144$~bits) followed by a
+two-stage Horner accumulator without a barrel shifter, completing a
+$(n_a{+}1) \times (n_b{+}1)$-chunk product in $(n_a{+}1)(n_b{+}1) + 5$ cycles.
+Operand multiplexers reuse the three units across three phases: $S \cdot N_0$,
+$N \cdot S_0$, and $N_0 \cdot N_1$ ($1 \times 2$ chunks in parallel),
+$d^2 = (p_1 - p_2)^2$ ($2 \times 3$ chunks on \texttt{u\_mul0}, 96-bit
+\texttt{num}), and cross-multiplication \texttt{num * best\_den} vs.\
+\texttt{best\_num * den} ($4 \times 3$ chunks on \texttt{u\_mul0}/\texttt{u\_mul1},
+134-bit \texttt{lhs}/\texttt{rhs}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/thr_otsu_arch.png}
+    \caption{Threshold search datapath.}
+    \label{fig:fpga-otsu-arch}
+\end{figure}
+
+\textbf{Control FSM.} The 11-state FSM (Figure~\ref{fig:fpga-otsu-fsm}) latches
+\texttt{total\_n} and \texttt{total\_s} on \texttt{scan\_start}, registers
+\texttt{bin\_idx} and \texttt{bin\_cnt} in \textsc{Fetch} to break the BRAM
+read path, and skips non-candidate bins in \textsc{Check} whenever
+\texttt{cur\_cnt}, \texttt{n0\_next}, or \texttt{n1\_next} is zero. Valid
+candidates advance through \textsc{Mul\_S0}, \textsc{Acc\_S0},
+\textsc{P1\_P2\_Den}, \textsc{Sub\_D}, and \textsc{Calc\_Num}; the first valid
+bin initializes \texttt{best\_*} directly, while subsequent candidates proceed
+through \textsc{Calc\_Cmp} and \textsc{Cmp\_Upd}. On \texttt{bin\_last}
+(bin~$765$, where $N_1 = 0$), \textsc{Done} publishes
+\texttt{t\_high\_next <= \{best\_t, 1'b0\}} if a candidate was found, or retains
+the previous threshold (\texttt{T\_INIT} after reset) on flat frames.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/thr_otsu_fsm.png}
+    \caption{Threshold search state diagram.}
+    \label{fig:fpga-otsu-fsm}
+\end{figure}
+
+\textbf{Timing and handover.} In steady state
+(Figure~\ref{fig:fpga-nms-wave}), the suppression branch sustains one pixel per
+cycle with three cycles of latency ($1$ in \texttt{window}, $1$ in
+\texttt{nms\_core}, $1$ in \texttt{u\_skid\_out}); downstream backpressure
+deasserts \texttt{nms\_en}, \texttt{fc\_ready}, \texttt{s\_axis\_tready}, and
+\texttt{pix\_valid} together. At each frame boundary
+(Figure~\ref{fig:fpga-otsu-wave}), \texttt{hist\_ready} drops during
+\textsc{Drain} and \textsc{Scan}, stalling input for $1514 + 39n$ cycles over
+$n \in [1, 765]$ candidate bins ($1532$ cycles for $n = 0$, plus one BRAM read
+cycle before bin~$0$). This caps inter-frame overhead at $31\,349$ cycles
+($3.4$~percent of a $921\,600$-pixel frame, or $\approx 125~\mu\mathrm{s}$ at
+$250$~MHz) and guarantees a constant \texttt{t\_high\_next} across all pixels of
+frame $k+1$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/nms_pipeline.png}
+    \caption{NMS steady-state pipeline and stall.}
+    \label{fig:fpga-nms-wave}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/nms_threshold_handover.png}
+    \caption{Threshold handover at a frame boundary.}
+    \label{fig:fpga-otsu-wave}
+\end{figure}
+
+
+% =========== 4.4.6 Double Threshold and Hysteresis IP ===========
+\subsection{Double Threshold and Hysteresis IP}
+\label{sec:fpga-impl-hys}
+
+\texttt{hys\_wrapper} (parameters \texttt{W} $= 1280$, \texttt{T\_INIT} $= 150$,
+\texttt{SKIP\_FRAMES} $= 2$) realizes the double-threshold classification and
+single-pass hysteresis of Section~\ref{sec:fpga-hys}. Ports appear in
+Table~\ref{tab:fpga-hys-ports}: the 11-bit threshold on
+\texttt{s\_axis\_tuser[11:1]} is consumed internally, leaving 1-bit
+\texttt{m\_axis\_tuser} (\texttt{SOF}), while \texttt{hys\_err} exposes
+\texttt{frame\_ctrl}'s sticky error flag.
+
+\textbf{Top-level assembly.} Figure~\ref{fig:fpga-hys-wrap} shows the four
+submodules: \texttt{hys\_double\_thr}, \texttt{frame\_ctrl} (\texttt{DATA\_W}
+$= 2$), \texttt{hys\_core}, and a 1-byte \texttt{u\_skid\_out} ($u = 1$; no
+input skid buffer is needed because upstream NMS presents a registered output).
+Unlike Sobel and NMS, this IP omits the shared \texttt{line\_buffer} and
+\texttt{window} because hysteresis requires asymmetric feedback row buffers
+inside \texttt{hys\_core}. A single enable
+(\texttt{hys\_en = !p\_valid | p\_ready}) gates \texttt{frame\_ctrl} and the
+output registers of \texttt{hys\_core}, while \texttt{frame\_ctrl} propagates
+backpressure combinationally through \texttt{hys\_double\_thr}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/hys_wrapper_arch.png}
+    \caption{Hysteresis IP architecture.}
+    \label{fig:fpga-hys-wrap}
+\end{figure}
+
+\subsubsection{Double Threshold Front-End}
+\label{sec:fpga-impl-dt}
+
+\texttt{hys\_double\_thr} is a zero-latency combinational classifier placed
+ahead of \texttt{frame\_ctrl} so downstream storage carries 2-bit labels
+(\texttt{2'b10} strong, \texttt{2'b01} weak, \texttt{2'b00} non-edge) rather
+than 11-bit magnitudes; handshakes (\texttt{valid}, \texttt{ready},
+\texttt{last}) pass straight through.
+
+A saturating counter \texttt{sof\_cnt} counts accepted \texttt{SOF} beats
+(\texttt{s\_valid \&\& s\_ready \&\& sof\_in}) and holds \texttt{t\_high\_reg}
+at \texttt{T\_INIT} for the first \texttt{SKIP\_FRAMES} frames after reset.
+Once \texttt{use\_input = (sof\_cnt == SKIP\_VAL)} asserts, each \texttt{SOF}
+beat latches \texttt{t\_high\_in} into \texttt{t\_high\_reg} while a
+multiplexer bypasses \texttt{t\_high\_in} directly on that beat so pixel
+$(0, 0)$ uses the new threshold immediately. The low threshold is wired as a
+1-bit right shift (\texttt{t\_low = \{1'b0, t\_high[10:1]\}};
+Equation~\eqref{eq:fpga-hys-tlow}), and strict inequality ($>$) ensures zero
+magnitude always classifies as \texttt{2'b00} even when \texttt{t\_high = 0}.
+
+\subsubsection{Hysteresis Core}
+\label{sec:fpga-impl-hys-core}
+
+\texttt{hys\_core} (Figure~\ref{fig:fpga-hys-core}) integrates two custom Block
+RAMs, a $3 \times 3$ shift window with causal feedback, zero-border masking,
+and a 1-stage output register. With \texttt{wr\_col} $= x$ on row $r + 1$, the
+window centers at \texttt{center\_col} $= (x - 1) \bmod W$ on row $r$.
+
+\textbf{Feedback row buffers and shift window.} On each \texttt{push\_en = 1}:
+\begin{itemize}
+    \item \textbf{Dual Block RAMs:} \texttt{top\_buf} ($W \times 1$~bit)
+    stores finalized decisions of row $r$ at \texttt{center\_col} when
+    \texttt{win\_valid = 1} and reads row $r - 1$ at \texttt{rd\_col}
+    ($(x + 1) \bmod W$); \texttt{mid\_buf} ($W \times 2$~bits) writes raw
+    \texttt{push\_data} at \texttt{wr\_col} and reads row $r$ at
+    \texttt{rd\_col}. An elaboration-time \texttt{\$error} guard enforces
+    $W \ge 3$ so \texttt{rd\_col} and \texttt{center\_col} never collide on
+    \texttt{top\_buf}.
+    \item \textbf{Causal shift and decision:} Shift registers advance the three
+    1-bit finalized top cells (\texttt{top\_r} $\to$ \texttt{top\_c} $\to$
+    \texttt{top\_l}), the 2-bit middle cells (\texttt{mid\_r} $\to$
+    \texttt{mid\_c}), and the 2-bit bottom cells (\texttt{push\_data} $\to$
+    \texttt{bot\_c} $\to$ \texttt{bot\_l}), while \texttt{mid\_l} latches
+    \texttt{center\_strong} directly when \texttt{win\_valid = 1}.
+    Combinational zero-border masking driven by \texttt{win\_top/bot/left/right}
+    clears out-of-frame neighbors, and an 8-input \textsc{or}
+    (\texttt{has\_strong\_nb}) combines the four 1-bit causal flags with
+    bit~\texttt{[1]} of the four raw non-causal cells (Equation~\eqref{eq:fpga-hys-win}):
+    \begin{center}
+        \small\texttt{center\_strong = (mid\_c == 2'b10) || ((mid\_c == 2'b01) \&\& has\_strong\_nb)}
+    \end{center}
+    The decision feeds \texttt{top\_buf}, \texttt{mid\_l}, and the output
+    register (\texttt{pixel <= \{7'b0, center\_strong\}}) on the same clock
+    edge.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/hys_core_arch.png}
+    \caption{Hysteresis core architecture.}
+    \label{fig:fpga-hys-core}
+\end{figure}
+
+\textbf{Timing.} After priming ($W + 1$ pushes in \texttt{frame\_ctrl}), the IP
+sustains one pixel per clock within a frame (plus $W + 1$ flushing pushes per
+frame) with two cycles of latency ($1$ in \texttt{hys\_core}, $1$ in
+\texttt{u\_skid\_out}; Figure~\ref{fig:fpga-hys-wave}, where $M_x$ and $l_x$
+are row $r+1$ inputs and $e_x$ is row $r$'s decision). When
+\texttt{m\_axis\_tready} drops, \texttt{u\_skid\_out} absorbs one in-flight
+beat, stalling \texttt{hys\_en}, \texttt{push\_en}, and \texttt{s\_axis\_tready}
+one cycle later.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/hys_pipeline.png}
+    \caption{Hysteresis IP pipeline and stall.}
+    \label{fig:fpga-hys-wave}
+\end{figure}
+
+% =========== 4.4.7 Hough IP ===========
+\subsection{Hough IP}
+\label{sec:fpga-impl-hough}
+
+\texttt{hough\_wrapper} instantiates \texttt{hough\_core} (parameters
+\texttt{W} $= 1280$, \texttt{H} $= 720$, \texttt{FIFO\_DEPTH} $= 512$) to
+realize the centered Hough transform, $5 \times 5$ peak detection, and Top-$16$
+ranking of Section~\ref{sec:fpga-hough}. It terminates the PL stream without
+reusing blocks from Section~\ref{sec:fpga-shared}: ports appear in
+Table~\ref{tab:fpga-hough-ports} (8-bit \texttt{s\_axis} using only
+\texttt{tdata[0]}, 7-bit/32-bit AXI4-Lite slave \texttt{s\_axi}, level
+interrupt \texttt{irq}, and no \texttt{m\_axis}). Shared constants
+(\texttt{RHO\_OFF} $= 367$), the 29-bit packed \texttt{peak\_t} struct, and the
+180-entry 16-bit signed Q1.14 \texttt{C\_LUT}/\texttt{S\_LUT} reside in
+\texttt{hough\_pkg}.
+
+\textbf{Top-level datapath, FIFO, and voter sequencer.}
+Figure~\ref{fig:fpga-hough-wrap} shows \texttt{hough\_core}. On each accepted
+beat (\texttt{axis\_hs}), counters \texttt{x\_cnt}/\texttt{y\_cnt} track
+raster coordinates (snapped to $(0, 0)$ on \texttt{s\_axis\_tuser} and cleared
+on \texttt{s\_axis\_tlast}) and subtract $(W/2, H/2)$ into signed 11-bit
+\texttt{x\_prime} and 10-bit \texttt{y\_prime}. Shadow CSRs latch on
+\texttt{axis\_hs \&\& s\_axis\_tuser}: \texttt{act\_y\_cut\_top/bot} includes
+an \texttt{SOF} bypass multiplexer (\texttt{eff\_y\_cut\_top/bot}) for pixel
+$(0, 0)$, whereas \texttt{act\_theta\_lo/hi} feeds \texttt{hough\_peak}
+directly since it is read only during \textsc{ST\_SCAN}. Qualifying edge pixels
+(\texttt{s\_axis\_tdata[0] \&\& in\_roi}) push $\{\texttt{y\_prime},\;
+\texttt{x\_prime}\}$ into \texttt{hough\_fifo} ($512 \times 21$-bit simple
+dual-port Block RAM, 1-cycle read latency).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/hough_wrapper_arch.png}
+    \caption{Hough IP architecture.}
+    \label{fig:fpga-hough-wrap}
+\end{figure}
+
+To feed $45$ parallel voting lanes at four cycles per pixel with zero idle
+bubbles (Figure~\ref{fig:fpga-hough-wave}), the voter sequencer
+(\texttt{vote\_sub} $= 0\ldots 3$) issues \texttt{fifo\_r\_en} one cycle early
+whenever \texttt{!fifo\_empty \&\& !prefetch\_valid} and either
+\texttt{!vote\_active} or \texttt{vote\_sub} $\in \{2, 3\}$, tracking the
+1-cycle FIFO read latency with \texttt{prefetch\_valid} and
+\texttt{load\_next\_pix} before latching \texttt{cur\_vx}/\texttt{cur\_vy}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/wavedrom/hough_pipeline.png}
+    \caption{Hough voter prefetch and lane dispatch.}
+    \label{fig:fpga-hough-wave}
+\end{figure}
+
+\textbf{Control FSM.} A five-state FSM (Figure~\ref{fig:fpga-hough-fsm},
+Table~\ref{tab:fpga-hough-fsm}) sequences initialization, voting, draining,
+peak scanning, and result publishing, governed by
+\begin{center}
+    \small
+    \texttt{s\_axis\_tready = (cur\_state == ST\_VOTE) \&\& !fifo\_full}\\
+    \texttt{drain\_complete = fifo\_empty \&\& !voter\_busy \&\& (lane\_busy\_vec == '0)}
+\end{center}
+Exiting \textsc{ST\_DRAIN} asserts \texttt{scan\_start} for one cycle;
+\textsc{ST\_DONE} pulses \texttt{frame\_done\_pulse} for one cycle to publish
+the frame results.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/drawio/hough_core_fsm.png}
+    \caption{Hough core state diagram.}
+    \label{fig:fpga-hough-fsm}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{State transitions of the Hough core FSM.}
+    \label{tab:fpga-hough-fsm}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X l c}
+        \toprule
+        \textbf{State} & \textbf{Condition} & \textbf{Next} & \textbf{\texttt{s\_axis\_tready}} \\
+        \midrule
+        \textsc{ST\_INIT}  & \texttt{init\_cnt == 2939} (2940-cycle parallel clear) & \textsc{ST\_VOTE}  & $0$ \\
+        \textsc{ST\_VOTE}  & \texttt{axis\_hs \&\& s\_axis\_tlast}                 & \textsc{ST\_DRAIN} & \texttt{!fifo\_full} \\
+        \textsc{ST\_DRAIN} & \texttt{drain\_complete} (pulses \texttt{scan\_start}) & \textsc{ST\_SCAN}  & $0$ \\
+        \textsc{ST\_SCAN}  & \texttt{scan\_done} from \texttt{hough\_peak}          & \textsc{ST\_DONE}  & $0$ \\
+        \textsc{ST\_DONE}  & Unconditional (1-cycle \texttt{frame\_done\_pulse})    & \textsc{ST\_VOTE}  & $0$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsubsection{Voting Lane and Accumulator BRAM}
+\label{sec:fpga-impl-hough-lane}
+
+Forty-five parallel \texttt{hough\_lane} instances (\texttt{LANE\_ID}
+$= 0\ldots 44$) each handle four angles
+$\theta = 4 \cdot \texttt{LANE\_ID} + \texttt{sub}$ ($\texttt{sub} = 0\ldots 3$)
+using two DSP48E2 slices and one $2\,940 \times 11$-bit simple dual-port
+\texttt{READ\_FIRST} Block RAM (\texttt{acc\_bank}, partitioned into four
+735-bin regions). Figure~\ref{fig:fpga-hough-lane} shows the six-stage voting
+pipeline; its valid bits (\texttt{v1a\_valid}--\texttt{v4\_valid}) OR into
+\texttt{lane\_busy}:
+\begin{itemize}
+    \item \textbf{V1a--V1 (DSP MAC):} 4:1 multiplexers select lane-local Q1.14
+    constants \texttt{C0..C3}/\texttt{S0..S3} (\texttt{V1a}), multiply into
+    27-bit signed \texttt{v1b\_px}/\texttt{v1b\_py} (\texttt{V1b}), and sum
+    into \texttt{v1\_rho\_fx} (\texttt{V1}) alongside a parallel
+    \texttt{vote\_sub} pipeline.
+    \item \textbf{V2 (quantize and read issue):} Computes
+    $\texttt{rho\_addr} = ((\texttt{v1\_rho\_fx} + 2^{14}) \ggg 15) + 367$,
+    adds the muxed base $\texttt{v1\_sub} \times 735 \in \{0, 735, 1470, 2205\}$
+    into \texttt{v2\_addr}, and issues the \texttt{acc\_bank} read on
+    \texttt{v2\_valid}.
+    \item \textbf{V3--V4 (BRAM read and saturating write-back):} \texttt{V3}
+    absorbs the 1-cycle BRAM latency; \texttt{V4} registers \texttt{rd\_data}
+    into \texttt{rd\_data\_q}, increments with saturation at $2\,047$, and
+    writes back to \texttt{acc\_bank[v4\_addr]} on \texttt{v4\_valid}.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/hough_lane_arch.png}
+    \caption{Hough voting lane architecture.}
+    \label{fig:fpga-hough-lane}
+\end{figure}
+
+Because the four sub-cycles of each pixel target disjoint 735-entry regions,
+consecutive updates to the same address are at least four cycles apart versus
+the two-cycle \texttt{V2}--\texttt{V4} read-to-write span, eliminating
+forwarding logic. The port multiplexer \texttt{bram\_port\_mux} enforces
+priority $\texttt{init} > \texttt{scan} > \texttt{vote}$: \textsc{ST\_INIT}
+clears all $45$ banks in parallel over $2\,940$ cycles, while \textsc{ST\_SCAN}
+reads \texttt{scan\_addr} and writes zero in the same cycle so no inter-frame
+clear pass is needed.
+
+\subsubsection{Peak Detector and Top-16 Sorter}
+\label{sec:fpga-impl-hough-peak}
+
+\texttt{hough\_peak} (Figure~\ref{fig:fpga-hough-peak}) sweeps
+$182 \times 737 = 134\,134$ addresses (including two trailing zero-pad rows and
+columns) across a five-stage pipeline backed by a $735 \times 44$-bit simple
+dual-port Block RAM line buffer (\texttt{lb\_mem}, packing four 11-bit rows):
+\begin{itemize}
+    \item \textbf{S0 (address generation):} Multiplier-free counters step
+    \texttt{rd\_row}, \texttt{rd\_col}, \texttt{rd\_lane}, \texttt{rd\_sub},
+    and \texttt{rd\_bank\_addr}, gating real columns (\texttt{real\_col}:
+    $\texttt{rd\_col} < 735$) and real accumulator cells (\texttt{real\_acc}:
+    \texttt{real\_col} and $\texttt{rd\_row} < 180$), and asserting
+    \texttt{s0\_last} at $(181, 736)$.
+    \item \textbf{S1--S2 (BRAM wait, 45:1 mux, and line-buffer update):}
+    \texttt{S1} absorbs the 1-cycle BRAM read latency; \texttt{S2} registers
+    the zero-masked 45:1 lane multiplexer output (\texttt{s2\_in}) and
+    \texttt{lb\_rdata} (\texttt{s2\_lb}). \texttt{build\_col\_vec} masks
+    pre-frame rows ($\texttt{s2\_row} < 4, 3, 2, 1$) and writes
+    $\{\texttt{col\_vec}[1\ldots 4]\}$ back to \texttt{lb\_mem[s2\_col]} on
+    \texttt{s2\_valid \&\& s2\_real\_col} (two columns behind \texttt{rd\_col},
+    avoiding collisions).
+    \item \textbf{S3 ($5 \times 5$ window and filters):} Shifts
+    \texttt{col\_vec[0:4]} into register array \texttt{w[0:4][0:4]} (trailing
+    zeros flush left borders without border multiplexers), computes
+    $(\texttt{w\_theta}, \texttt{w\_rho}) = (\texttt{s2\_row} - 2,\;
+    \texttt{s2\_col} - 2)$, and asserts \texttt{cand\_hit} when
+    \texttt{w[2][2]} passes the asymmetric $5 \times 5$ test ($>$ on $12$
+    earlier cells, $\ge$ on $12$ later cells), exceeds $60$ votes, and falls
+    outside $[\texttt{theta\_skip\_lo}, \texttt{theta\_skip\_hi}]$.
+    \item \textbf{S4 (two-layer Top-$16$ sorter):} Layer~1 latches
+    \texttt{s4\_cand} on \texttt{cand\_hit}; $16$ parallel strict comparators
+    (\texttt{gt\_slot[i]}) then insert and shift into Layer~2
+    (\texttt{top\_peaks[0:15]}, cleared on \texttt{scan\_start}) while
+    \texttt{scan\_done} registers \texttt{s4\_last}. Combinational
+    \texttt{calc\_n\_valid} counts slots with $\texttt{votes} > 60$ and
+    $(\texttt{votes} \ll 2) \ge \texttt{top\_peaks[0].votes}$.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/hough_peak_arch.png}
+    \caption{Hough peak detector architecture.}
+    \label{fig:fpga-hough-peak}
+\end{figure}
+
+\subsubsection{AXI4-Lite Control Interface}
+\label{sec:fpga-impl-hough-axil}
+
+\texttt{hough\_axil}\footnote{Arm, \textit{AMBA AXI and ACE Protocol
+Specification (ARM IHI 0022)} (AXI4-Lite).} uses independent
+\texttt{aw\_captured}/\texttt{w\_captured} flags to accept write address and
+data in any order, applies \texttt{s\_axi\_wstrb} to writable CSRs, registers
+\texttt{s\_axi\_rdata} (zero on reserved offsets), and always returns
+\texttt{OKAY} (\texttt{2'b00}).
+
+Table~\ref{tab:fpga-hough-regmap} lists the register map. On
+\texttt{frame\_done\_pulse}, \texttt{top\_peaks} and \texttt{top\_n\_valid}
+copy atomically into PS-visible front registers, \texttt{FRAME\_ID} increments,
+and \texttt{DONE} sets; if \texttt{DONE} is already high (even during a
+coincident \textsc{W1C} clear), \texttt{DONE} stays high and \texttt{OVERRUN}
+latches. Read-only \texttt{BUSY} mirrors \texttt{core\_busy} (high whenever the
+core is outside \textsc{ST\_VOTE} or still processing in-frame/FIFO/lane data),
+and \texttt{irq = IE \&\& DONE} (the PS currently polls \texttt{STATUS}).
+
+\begin{table}[H]
+    \centering
+    \caption{Register map of \texttt{hough\_axil} (128-byte address space).}
+    \label{tab:fpga-hough-regmap}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l c >{\raggedright\arraybackslash}X l}
+        \toprule
+        \textbf{Offset} & \textbf{Name} & \textbf{Access} & \textbf{Bit fields} & \textbf{Reset} \\
+        \midrule
+        \texttt{0x00} & \texttt{CTRL}            & RW    & \texttt{[0]} \texttt{IE} (interrupt enable) & \texttt{0} \\
+        \texttt{0x04} & \texttt{STATUS}          & R/W1C & \texttt{[0]} \texttt{DONE} (W1C), \texttt{[1]} \texttt{OVERRUN} (W1C), \texttt{[2]} \texttt{BUSY} (RO) & \texttt{0} \\
+        \texttt{0x08} & \texttt{FRAME\_ID}       & RO    & \texttt{[31:0]} completed frame counter & \texttt{0} \\
+        \texttt{0x0C} & \texttt{N\_VALID}        & RO    & \texttt{[4:0]} valid peak count & \texttt{0} \\
+        \texttt{0x10} & \texttt{Y\_CUT\_TOP}     & RW    & \texttt{[9:0]} upper ROI row bound & \texttt{0} \\
+        \texttt{0x14} & \texttt{Y\_CUT\_BOT}     & RW    & \texttt{[9:0]} lower ROI row bound & \texttt{H - 1} \\
+        \texttt{0x18} & \texttt{THETA\_SKIP\_LO} & RW    & \texttt{[7:0]} skip-band lower angle & \texttt{1} \\
+        \texttt{0x1C} & \texttt{THETA\_SKIP\_HI} & RW    & \texttt{[7:0]} skip-band upper angle & \texttt{0} \\
+        \texttt{0x20--0x3C} & Reserved           & RO    & Reads as \texttt{0} & --- \\
+        \texttt{0x40 + 4i} & \texttt{PEAK[i]} ($i = 0\ldots 15$) & RO & \texttt{[7:0]} \texttt{theta}, \texttt{[17:8]} \texttt{rho\_addr}, \texttt{[28:18]} \texttt{votes} & \texttt{0} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+% =========== 4.4.8 System Integration on the KV260 ===========
+\subsection{System Integration on the KV260}
+\label{sec:fpga-integration}
+
+The five IP cores of Sections~\ref{sec:fpga-impl-gray}--\ref{sec:fpga-impl-hough}
+were assembled as Verilog module references into one Vivado block design,
+\texttt{hough\_loopback}, linking the PL pipeline to the PS and DDR4
+(Figure~\ref{fig:fpga-soc-bd}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/soc_block_design.png}
+    \caption{Block design of the lane detection system.}
+    \label{fig:fpga-soc-bd}
+\end{figure}
+
+\textbf{Data and control paths.} An AXI DMA (\texttt{axi\_dma\_0}) in simple
+mode (no scatter-gather; 22-bit buffer length register admitting up to
+$2^{22} - 1$~bytes for one $1280 \times 720 \times 4$-byte frame) transfers one
+frame per transaction through \texttt{smartconnect\_data} and
+\texttt{S\_AXI\_HP0\_FPD}. The MM2S channel feeds \texttt{gray\_converter\_0}
+$\to$ \texttt{sobel\_wrapper\_0} $\to$ \texttt{nms\_wrapper\_0} $\to$
+\texttt{hys\_wrapper\_0} using the widths of Section~\ref{sec:fpga-data-conv}.
+An AXI4-Stream Broadcaster (\texttt{axis\_broadcaster\_0}) duplicates the
+binary edge stream to \texttt{hough\_wrapper\_0} (\texttt{M00}) and back to DDR
+via S2MM (\texttt{M01}) for golden-model comparison; because the broadcaster
+stalls until both sinks are ready, S2MM must be armed before MM2S starts
+(Section~\ref{sec:fpga-ps-sw}). On the control path, \texttt{M\_AXI\_HPM0\_FPD}
+drives \texttt{axi\_dma\_0} and \texttt{hough\_wrapper\_0/s\_axi} (4~KB
+aperture, low 7~bits decoded) through \texttt{smartconnect\_ctrl}
+(Table~\ref{tab:fpga-addr-map}). The \texttt{irq} and \texttt{*\_err} wrapper
+ports were left unconnected, and the PS polls \texttt{STATUS}.
+
+\begin{table}[H]
+    \centering
+    \caption{Address map of the block design.}
+    \label{tab:fpga-addr-map}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Master} & \textbf{Slave} & \textbf{Base address} & \textbf{Range} \\
+        \midrule
+        PS (\texttt{M\_AXI\_HPM0\_FPD}) & \texttt{axi\_dma\_0/S\_AXI\_LITE}   & \texttt{0xA000\_0000} & 64~KB \\
+        PS (\texttt{M\_AXI\_HPM0\_FPD}) & \texttt{hough\_wrapper\_0/s\_axi}   & \texttt{0xA001\_0000} & 4~KB \\
+        DMA (MM2S, S2MM)               & DDR, low window                     & \texttt{0x0000\_0000} & 2~GB \\
+        DMA (MM2S, S2MM)               & DDR, high window                    & \texttt{0x8\_0000\_0000} & 32~GB \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Clock, reset, and incremental build.} The entire PL ran in a single
+clock domain (\texttt{pl\_clk0} at $250$~MHz, no CDC), with
+\texttt{proc\_sys\_reset\_0} deriving the synchronized active-low
+\texttt{peripheral\_aresetn} for all cores. Integration proceeded through six
+standalone bitstreams (Table~\ref{tab:fpga-bd-milestones}), adding one IP per
+milestone so any on-board mismatch could be bisected directly.
+
+\begin{table}[H]
+    \centering
+    \caption{Integration milestones.}
+    \label{tab:fpga-bd-milestones}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Block design} & \textbf{Last core in the chain} & \textbf{Written back by S2MM} \\
+        \midrule
+        \texttt{dma\_loopback}   & none (MM2S to S2MM)   & Input words, 4~bytes per pixel \\
+        \texttt{gray\_loopback}  & Grayscale             & Intensity, 1~byte per pixel \\
+        \texttt{sobel\_loopback} & Sobel                 & Sobel word, 2~bytes per pixel \\
+        \texttt{nms\_loopback}   & NMS and Otsu          & Thinned magnitude, 2~bytes per pixel \\
+        \texttt{hys\_loopback}   & Hysteresis            & Edge flag, 1~byte per pixel \\
+        \texttt{hough\_loopback} & Hough                 & Edge flag, 1~byte per pixel; peaks over AXI4-Lite \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+
+% =========== 4.4.9 PS-Side Software ===========
+\subsection{PS-Side Software}
+\label{sec:fpga-ps-sw}
+
+Python software running on the Cortex-A53 under Kria-PYNQ (Ubuntu) loads the
+overlay, drives frames through the PL, reads Hough peaks via PYNQ memory-mapped
+I/O (no custom kernel driver), and executes post-processing
+(Figure~\ref{fig:fpga-ps-seq}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/ps_frame_sequence.png}
+    \caption{Per-frame interaction between the PS and the PL.}
+    \label{fig:fpga-ps-seq}
+\end{figure}
+
+\textbf{Overlay setup.} Before loading the bitstream and hardware handoff
+(\texttt{.hwh}), the loader strips an unmapped \texttt{M00\_AXIS}
+\texttt{TUSER} entry emitted by Vivado for the broadcaster. After loading the
+overlay, it explicitly reconfigures and reads back \texttt{pl\_clk0} at
+$250$~MHz to override the mismatched PLL setting in the \texttt{.hwh}.
+Physically contiguous input and output DMA buffers are then allocated once.
+
+\textbf{Per-frame sequence.} For each frame, the software:
+\begin{enumerate}
+    \item packs the BGR frame into $\{\texttt{pad}, R, B, G\}$ words
+    (Section~\ref{sec:fpga-impl-gray}) in the input buffer;
+    \item writes the four Hough shadow CSRs
+    (Table~\ref{tab:fpga-hough-regmap}), latched at the next \texttt{SOF};
+    \item arms S2MM with the output buffer, then starts MM2S with the input
+    buffer;
+    \item polls \texttt{STATUS} until \texttt{DONE} asserts;
+    \item reads \texttt{FRAME\_ID}, \texttt{N\_VALID}, and \texttt{PEAK[0..15]},
+    then re-reads \texttt{FRAME\_ID} to verify no concurrent publish overwrote
+    the front registers;
+    \item writes~1 to clear \texttt{DONE} (\textsc{W1C}) and passes the valid
+    peaks to post-processing.
+\end{enumerate}
+
+\textbf{Lane post-processing.} A single NumPy module (\texttt{lane\_post.py})
+implements Section~\ref{sec:fpga-post}: \texttt{decode\_peaks} unpacks and
+filters \texttt{PEAK} words, \texttt{cluster\_lines} merges near-duplicates,
+\texttt{detect\_ego\_lane} extracts the boundary pair and five lane metrics,
+and \texttt{LaneTracker} applies temporal filtering on video streams. Keeping
+all tunable parameters in CSRs or Python avoids bitstream rebuilds when
+re-calibrating for another camera.
+
+
+% =========== 4.4.10 Verification ===========
+\subsection{Verification}
+\label{sec:fpga-verif}
+
+Every core was verified bit for bit against independent NumPy golden models
+derived from Section~\ref{sec:fpga-pipeline} and this chapter's fixed-point
+rules (shift-based $\tan 22.5^{\circ}$, $Q1.14$ LUTs). Chained across frames,
+the golden models also reproduced the one-frame Otsu delay, warm-up thresholds,
+and \texttt{SOF}-latched Hough registers. Figure~\ref{fig:fpga-verif-flow} and
+Table~\ref{tab:fpga-verif-levels} summarize the two verification paths and
+four levels.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/lane/drawio/verification_flow.png}
+    \caption{Verification flow.}
+    \label{fig:fpga-verif-flow}
+\end{figure}
+
+\textbf{Simulation.} Golden models converted $1280 \times 720$ BDD100K frames
+into stimulus and expected \texttt{.hex} files. SystemVerilog testbenches
+streamed back-to-back frames without inter-frame resets while randomizing
+\texttt{tvalid} gaps and \texttt{tready} backpressure, comparing captured
+outputs bit for bit in \texttt{xsim} and Verilator. Small-width frames (down to
+$W = 3$ for hysteresis and $W = 128$ for Hough) complemented full-size frames
+to exercise border conditions rapidly, while \texttt{skid\_buffer} was verified
+with random beats under the same randomized handshake.
+
+\textbf{Board.} A preparation script (\texttt{board\_prep.py}) ran the chained
+golden model to export packed inputs and per-stage expected outputs (including
+\texttt{PEAK[0..15]}, \texttt{N\_VALID}, and \texttt{FRAME\_ID}) into
+\texttt{.npz} files. On the KV260, the six milestones of
+Table~\ref{tab:fpga-bd-milestones} were loaded sequentially to compare S2MM
+buffers against expected data, including a uniformly black frame (zero-gradient
+thresholding) and reset-default Hough CSRs. Long image sequences were then run
+on \texttt{hough\_loopback} under a single overlay load, verifying both
+edge-pixel counts and Hough registers per frame. No ILA was instantiated, so the waveforms
+in this chapter are timing illustrations rather than hardware captures; checked
+frame counts are reported in Chapter~\ref{ch:experiments_evaluation}.
+
+\begin{table}[H]
+    \centering
+    \caption{Verification levels.}
+    \label{tab:fpga-verif-levels}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X l}
+        \toprule
+        \textbf{Level} & \textbf{Scope} & \textbf{Input} & \textbf{Tool} \\
+        \midrule
+        Block      & \texttt{skid\_buffer}                                   & Random beats, random handshake                     & xsim \\
+        IP         & Each core and the chain grayscale to NMS                & BDD100K frames; small-$W$ frames; random handshake & xsim, Verilator \\
+        Milestone  & The six block designs                                   & Still images, black frame, reset configuration     & KV260, PYNQ \\
+        Sequence   & \texttt{hough\_loopback}                                & Long image sequences, overlay loaded once          & KV260, PYNQ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
