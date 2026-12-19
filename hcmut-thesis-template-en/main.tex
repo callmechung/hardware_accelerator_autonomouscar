@@ -4,6 +4,16 @@
 % ============================================================================
 \documentclass{hcmut-thesis}
 
+% Numbering to match the thesis draft: equations numbered per chapter; sub-subsections numbered.
+\numberwithin{equation}{chapter}
+\setcounter{secnumdepth}{3}
+
+% Source code listings (Listing 4.1, 4.2, ... numbered per chapter).
+\usepackage{float} % [H] placement used by the FPGA part
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\footnotesize, breaklines=true, keepspaces=true, showstringspaces=false,
+  columns=fullflexible, frame=single, captionpos=t, aboveskip=8pt, belowskip=8pt}
+
 % --- Thesis Cover & Sub-Cover Metadata (Edit your project details here) ---
 \upperuni{VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY}
 \university{HO CHI MINH CITY UNIVERSITY OF TECHNOLOGY}
@@ -12,27 +22,26 @@
 \major{MAJOR: COMPUTER ENGINEERING} % or COMPUTER SCIENCE
 
 \thesistitle{%
-  YOUR THESIS TITLE LINE 1\\
-  YOUR THESIS TITLE LINE 2\\
-  YOUR THESIS TITLE LINE 3%
+  MINIATURE ADAS\\
+  AUTONOMOUS VEHICLE ON FPGA%
 }
 
-\advisor{Ph.D. (Advisor Full Name)}
+\advisor{Assoc. Prof. Pham Quoc Cuong}
 
 \students{%
-  (Student 1 Full Name) -- (Student ID 1)\\
-  (Student 2 Full Name) -- (Student ID 2)\\
-  (Student 3 Full Name) -- (Student ID 3)%
+  Tran Quoc Thang -- 2353125\\
+  Nguyen Viet Trung -- 2353251\\
+  Nguyen Hieu Trung -- 2353244%
 }
 
 \subcoverstudents{%
-  (Student 1 Full Name) -- (Student ID 1)\\
-  (Student 2 Full Name) -- (Student ID 2)\\
-  (Student 3 Full Name) -- (Student ID 3)%
+  Tran Quoc Thang -- 2353125\\
+  Nguyen Viet Trung -- 2353251\\
+  Nguyen Hieu Trung -- 2353244%
 }
 
 \place{HO CHI MINH CITY}
-\dateyear{(MONTH YEAR)}
+\dateyear{DECEMBER 2026}
 
 \begin{document}
 
@@ -51,7 +60,6 @@
 \input{frontmatter/02_declaration}
 \input{frontmatter/03_acknowledgments}
 \input{frontmatter/04_abstract_en}
-\input{frontmatter/05_tom_tat_vi}
 
 \clearpage
 \tableofcontents
@@ -76,7 +84,8 @@
 \input{chapters/ch2_theoretical_background}
 \input{chapters/ch3_system_design}
 \input{chapters/ch4_implementation}
-\input{chapters/ch5_experiments_evaluation}
+% Experiments and evaluation are part of Chapter 4 in the draft (ch4_implementation), so ch5 is not included.
+% \input{chapters/ch5_experiments_evaluation}
 \input{chapters/ch6_conclusion}
 
 % --- 4. References ---

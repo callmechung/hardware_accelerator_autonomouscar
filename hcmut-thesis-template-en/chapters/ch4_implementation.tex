@@ -1,14 +1,2029 @@
-\chapter{System Implementation}
+\chapter{System Implementation, Experiments, and Evaluation}
 \label{ch:implementation}
 
-\section{Development Environment and Tooling}
-\label{sec:dev_env}
-% [TODO: Describe programming languages, frameworks, libraries, and hardware setup.]
+This chapter presents the Phase 1 system implementation and its experimental results. Section~\ref{sec:implementation_environment} describes the implementation environment and the artifacts exchanged between subsystems. Next, Section~\ref{sec:ai_implementation} covers the AI subsystem from implementation (data preparation, training, quantization, and KV260 deployment) to evaluation, including accuracy, latency, power, comparisons with related works, and objective assessment. Sections 4.3 and 4.4 cover the FPGA and control subsystems. All numbers in this chapter are recomputed from actual runs stored in our repository, while unmet Phase 1 targets are explicitly listed in Section~\ref{sec:phase1_assessment}.
 
-\section{Module Implementation Details}
-\label{sec:module_impl}
-% [TODO: Document core workflows, pseudocode, configuration snippets, and UI/CLI views.]
+\section{Implementation and Experimental Environment}
+\label{sec:implementation_environment}
 
-\section{Integration and Deployment}
-\label{sec:integration_deploy}
-% [TODO: Explain how modules are containerized, tested, and integrated end-to-end.]
+Table~\ref{tab:tab4_1} lists the hardware and software used at each step. Training runs on a cloud GPU, quantization and verification run on a PC, and final measurements run on the Kria KV260 board.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Implementation and measurement environment for the AI subsystem.}
+  \label{tab:tab4_1}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{9.7cm}@{}}
+    \toprule
+    \textbf{Step} & \textbf{Hardware and Software} \\
+    \midrule
+    Training & Google Colab with an NVIDIA L4 GPU, PyTorch, and FP16 mixed precision \\
+    INT8 quantization and verification & PC CPU, ONNX Runtime for the FP32 model, and NumPy for the INT8 reference model \\
+    DPU compilation & Vitis AI 2.5 (Docker), Vitis AI quantizer, and compiler for DPUCZDX8G (B4096 configuration) \\
+    On-board execution & Kria KV260, Kria-PYNQ v3.0, and DPU-PYNQ 2.5 overlay, with Python pre-processing and post-processing running sequentially on Cortex-A53 \\
+    Power measurement & INA260 sensor on the SOM power rail, read through the Linux hwmon interface \\
+    FPGA design and simulation & Verilog top-level wrappers with SystemVerilog submodules, assembled as module references into one Vivado~2025.1 block design; simulation with xsim and Verilator, and NumPy golden models \\
+    FPGA on-board execution & Python software running on the Cortex-A53 under Kria-PYNQ (Ubuntu), reading Hough peaks via PYNQ memory-mapped I/O, with the entire PL in a single clock domain at 250 MHz \\
+    Control design and simulation & Python 3 in Jupyter notebooks, with NumPy, SciPy (\texttt{least\_squares}), and Matplotlib \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{AI Subsystem Implementation and Evaluation}
+\label{sec:ai_implementation}
+
+\subsection{Data Preparation}
+\label{sec:data_preparation}
+
+The dataset comes from 1280 $\times$ 720 BDD100K images with two label sources. First, the full-label set contains 2,826 images with both road and drivable-lane masks, which produce all four classes using the rules in Section~\ref{sec:data_label_block}. Second, shards from the 100K set only include drivable-lane masks. In these images, pixels outside the ego and adjacent lanes receive label 254, meaning non-road or non-ego road with an unknown exact class. Whenever a shard image also exists in the full-label set, the full label is used instead.
+
+To prepare model inputs, all images are cropped to (0, 0, 1280, 600) to remove the vehicle hood and resized to 640 $\times$ 320. Images use bilinear interpolation, while labels use nearest-neighbor interpolation. To prevent data leakage, the test set is split by video, so any shard image from a test or validation video is removed. All data is pre-built once into 8-bit arrays and shared across training runs. Table~\ref{tab:tab4_2} summarizes the three dataset splits.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Dataset splits for the AI subsystem.}
+  \label{tab:tab4_2}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{8.0cm}@{}}
+    \toprule
+    \textbf{Split} & \textbf{Images} & \textbf{Notes} \\
+    \midrule
+    FSNet B2 training & 32,376 & 2,826 full-label images (8.7\%), with label 254 covering about 76.4\% of pixels as estimated by the training script \\
+    INT8 calibration & 200 & Sampled from the training set and stratified by brightness and road ratio (3$\times$3 groups) \\
+    Test & 408 & Full labels, including 351 daytime images and 57 dark images (mean grayscale value below 80) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{FSNet B2 Training}
+\label{sec:fsnet_training}
+
+FSNet B2 follows the design in Section~3.2, with 1.32 million parameters and 0.7248 GMAC at 640 $\times$ 320 input. The model is trained from random initialization using knowledge distillation from a SegFormer MiT-B2 teacher. This teacher is pre-trained on the 2,826 full-label images, kept frozen, and run directly on each augmented batch. Table~\ref{tab:tab4_3} summarizes the training setup, and no hyperparameters are tuned on the test set.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Training configuration for FSNet B2.}
+  \label{tab:tab4_3}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}p{10.0cm}@{}}
+    \toprule
+    \textbf{Component} & \textbf{Setting} \\
+    \midrule
+    Optimizer & AdamW, learning rate ${10}^{-3}$, and weight decay 0.01 applied only to convolution weights \\
+    LR schedule & Linear warmup during the first epoch, then cosine decay to 1\% of the initial rate \\
+    Batch size and epochs & 32 images, 60 epochs, and FP16 mixed precision \\
+    Loss function & Cross-entropy (label smoothing 0.05, using $-\log (p_0+p_1)$ for label 254) + $0.5\cdot \text{Dice}+1.0\cdot \text{KD}$ ($T=2$) \\
+    Weight EMA & Decay factor 0.999, with the EMA weights saved and evaluated \\
+    Data augmentation & Horizontal flip, scaling (0.6--1.2), aspect ratio jitter ($\pm$10\%), rotation ($\pm$5$^\circ$), color balance, saturation, gamma, blur, Gaussian noise, and two-box Cutout \\
+    Runs & Three seeds (0, 1, and 2), taking about 425 s per epoch (about 7 hours per seed) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Listing~\ref{lst:lst4_1} shows the segmentation and distillation losses, which differ from standard segmentation training because they handle label 254.
+
+\begin{lstlisting}[float=htbp, caption={Segmentation loss and knowledge distillation loss.}, label={lst:lst4_1}]
+def seg_loss(o, y):                          # o: logits (N, 4, H, W), y: labels
+    m254 = (y == 254)
+    yy = torch.where(m254, torch.full_like(y, 255), y)   # CE and Dice ignore 254
+    l = F.cross_entropy(o, yy, ignore_index=255, reduction="sum",
+                        label_smoothing=0.05)
+    # label 254: -log(p0 + p1), i.e. only lane classes are penalised
+    l = l + (torch.logsumexp(o, 1) - torch.logsumexp(o[:, :2], 1))[m254].sum()
+    return l / ((yy != 255) | m254).sum().clamp(min=1) + 0.5 * dice(o, yy)
+
+def kd_loss(o, t, y, T=2.0):                 # t: logits of the frozen teacher
+    v = (y != 255).unsqueeze(1).float()      # pixels with label 254 are kept
+    kl = F.kl_div(F.log_softmax(o / T, 1), F.softmax(t / T, 1),
+                  reduction="none").sum(1, keepdim=True)
+    return T * T * (kl * v).sum() / v.sum().clamp(min=1)
+\end{lstlisting}
+
+In seg\_loss, pixels with label 254 are remapped to 255 so that cross-entropy and Dice ignore them. Then, the term $\log \sum e^{o_k}-\log (e^{o_0}+e^{o_1})=-\log (p_0+p_1)$ is added. Therefore, the network is penalized only when it assigns probability to the ego or adjacent lane, while choosing between class 0 and class 1 carries no penalty. In contrast, kd\_loss keeps label-254 pixels because the teacher provides soft labels where ground truth is missing, and the $T^2$ factor keeps the gradient scale steady when $T$ changes.
+
+\subsection{INT8 Quantization and Handoff Package}
+\label{sec:int8_handoff}
+
+For deployment, BatchNorm layers in the seed-0 FP32 model are folded into convolutions, and the model is exported to ONNX. Post-training quantization then runs directly on the ONNX graph in three steps. First, tensors linked by ReLU, MaxPool, nearest-neighbor upsampling, and concatenation are grouped to share one scale, so hardware concatenation requires no rescaling. Second, 200 calibration images pass through the FP32 model, and each group's scale is computed from the 99.99th percentile of absolute values. Third, weights use per-output-channel symmetric quantization, biases remain in INT32, and post-convolution rescaling uses an integer multiplier $M_0$ and a right shift $s$:
+\begin{equation}
+  y=\text{clip}((\text{acc}\cdot M_0+2^{s-1})\gg s,\, y_{\min},\, 127),\qquad m=\frac{s_xs_w}{s_y}\approx M_0\cdot 2^{-s}
+  \label{eq:eq4_1}
+\end{equation}
+Here, $\text{acc}$ is the INT32 accumulator (including bias), while $s_x$, $s_w$, and $s_y$ are the input, weight, and output scales. The shift count is $s$, and $y_{\min}$ equals 0 with ReLU or $-127$ without ReLU. Round-half-up is used to match the hardware behavior.
+
+Listing~\ref{lst:lst4_2} implements the integer parameter calculation and rescaling in Equation~\eqref{eq:eq4_1} for one convolutional layer. This code also acts as the exact specification that the hardware must follow to match the reference model bit-for-bit.
+
+\begin{lstlisting}[float=htbp, caption={Weight quantization, bias quantization, and rescaling for one convolutional layer.}, label={lst:lst4_2}]
+# one convolution: W, B = FP32 weights and bias (BatchNorm folded)
+# s_x, s_y = scales of the input and output tensors
+s_w = np.abs(W).reshape(W.shape[0], -1).max(1) / 127.0   # per output channel
+Wq  = np.clip(np.floor(W / s_w[:, None, None, None] + 0.5), -127, 127)
+Bq  = np.floor(B / (s_x * s_w) + 0.5)                     # INT32 bias
+m   = s_x * s_w / s_y
+sh  = 30 - np.floor(np.log2(m))                           # shift
+M0  = np.floor(m * 2.0 ** sh + 0.5)                       # integer multiplier
+
+def requant(acc, M0, sh, relu):                           # acc: INT32 + bias
+    y = (acc * M0 + (1 << (sh - 1))) >> sh                # round half up
+    return np.clip(y, 0 if relu else -127, 127)
+\end{lstlisting}
+
+The shift count keeps $M_0$ in $[2^{30},2^{31})$ to use all 31 bits of the multiplier. Furthermore, all rounding uses floor(x + 0.5) instead of NumPy's default round-to-even, so software and hardware match on exact half-way values. For clarity, overflow handling when $M_0$ rounds up past the range is omitted from the listing.
+
+To verify correctness, the INT8 model is implemented in two independent ways. One is a simulator that sums $k\times k$ slices, and the other is a reference model using sliding windows with matrix multiplication. Across 6 golden images, every layer output matches identically, with 0 mismatches across 27,340,800 values. On real inputs, the largest absolute accumulator value across all 17 convolutions is 210,240, which needs 19 signed bits and fits safely inside a 32-bit register. Finally, the handoff package combines the BN-folded FP32 ONNX model, INT8 weights and scales, the INT8 reference model, per-layer golden tensors, the pre-processing specification, and file checksums. This package serves as the sole input to the FPGA subsystem.
+
+\subsection{Deployment on Kria KV260}
+\label{sec:deployment_kv260}
+
+In Phase 1, the custom CNN IP is not yet complete, so FSNet B2 runs on the Xilinx DPU as a baseline. Figure~\ref{fig:fig4_1} shows the deployment workflow from the training machine to the board.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_1_deployment_flow.png}
+  \caption[Workflow for deploying FSNet B2 to the Kria KV260]{Workflow for deploying FSNet B2 from the training machine to the Kria KV260.}
+  \label{fig:fig4_1}
+\end{figure}
+
+On the PC, the network is rebuilt using weights from the handoff ONNX model, and its outputs are verified to match ONNX Runtime. Next, the Vitis AI quantizer calibrates the model on 200 BDD100K images, and the compiler builds it for the DPUCZDX8G in the B4096 configuration. Because Vitis AI uses power-of-two scales instead of the per-channel scales in the handoff package, DPU outputs do not match the reference model bit-for-bit and are compared using IoU instead.
+
+On the board, each frame passes through three stages. First, pre-processing on the Cortex-A53 crops the frame, resizes it to 640 $\times$ 320 using the same bilinear filter as in training, and quantizes it to the DPU input fixed-point scale. Second, the DPU runs inference to produce 4 $\times$ 40 $\times$ 80 logits. Third, post-processing on the A53 upsamples the logits to 320 $\times$ 640 and applies argmax to output the four-class mask. Alongside this standard path, we built a fast path. Since normalization and quantization depend only on pixel value and color channel, they are replaced by a precomputed 3 $\times$ 256 lookup table (LUT). In addition, post-processing computes only the lane-band rows needed by the controller. Across all 408 test images, the fast path produces the exact same INT8 inputs and mask rows as the standard path (408/408).
+
+Listing~\ref{lst:lst4_3} shows the core of this fast path.
+
+\begin{lstlisting}[float=htbp, caption={Input normalization and quantization using a lookup table (abbreviated).}, label={lst:lst4_3}]
+# built once, after the DPU model is loaded, in_fp = fix point of the DPU input
+v = np.arange(256, dtype=np.float32)
+lut = np.empty((1, 256, 3), np.int8)
+for c in range(3):
+    x = (v - MEAN[c]) / STD[c]                            # ImageNet normalisation
+    lut[0, :, c] = np.clip(np.round(x * 2.0 ** in_fp), -128, 127)
+
+# every frame
+small = resize_bilinear(frame[:600], (640, 320))         # same filter as training
+q = cv2.LUT(small, lut)                                  # one look-up per value
+\end{lstlisting}
+
+With this table, each frame requires only one table lookup per value instead of floating-point subtraction, division, multiplication, and rounding. Meanwhile, image resizing keeps the exact training filter, so the INT8 input stays unchanged.
+
+For on-board evaluation, the 408 test images are exported with their labels. These labels are rebuilt using the exact training rules and checked pixel-by-pixel against the training data before copying to the board. During evaluation, the board processes one image at a time, saves each mask to a file, records per-stage latency, and reads power periodically. Before board testing, the PC reference runtime was verified. Its pre-processed tensors matched the training data on all 83,558,400 pixels across the 408 images, and its INT8 logits matched the handoff package bit-for-bit on 20 images.
+
+\subsection{Evaluation Setup}
+\label{sec:evaluation_setup}
+
+All results are evaluated on the 408 test images. For each class $k$, IoU is calculated from the confusion matrix accumulated across all pixels in the test set, while labels 254 and 255 are excluded:
+\begin{equation}
+  {\text{IoU}}_k=\frac{{\text{TP}}_k}{{\text{TP}}_k+{\text{FP}}_k+{\text{FN}}_k}
+  \label{eq:eq4_2}
+\end{equation}
+Three derived metrics are also reported. First, road IoU merges classes 1 to 3 into a single ``road'' class and compares it against class 0. Second, false road rate is the ratio of non-road pixels predicted as road, computed as $\text{FP}/(\text{FP}+\text{TN})$ on this merged class, which is the most dangerous error for the vehicle. Third, drivable area IoU merges the ego lane and adjacent lane to compare with the related works in Section~\ref{sec:related_work}. For controller outputs, we also measure per-frame ego-lane IoU in rows 450 to 599 of the 1280 $\times$ 720 frame and lane center error at row 560, defined as the pixel distance between the predicted and ground-truth lane centers.
+
+For consistency during development, PC FP32 and INT8 results are scored on a 320 $\times$ 160 grid by downsampling 640 $\times$ 320 predictions with nearest-neighbor interpolation, which allows direct comparison with 320 $\times$ 160 models. On-board results are scored on a 640 $\times$ 320 grid, and for seed 0 the two grids differ by at most 0.0015 IoU. Each configuration is trained across multiple seeds and reported as mean $\pm$ sample standard deviation. Configurations are compared using Welch's t-test with a pre-set threshold of $t\geq 3$, while quantization and on-board evaluation use seed 0 only. Because the test set was also used during configuration selection, the reported results may be slightly optimistic since an independent test set is not yet available.
+
+\subsection{FP32 Model Accuracy Results}
+\label{sec:fp32_results}
+
+Table~\ref{tab:tab4_4} reports the IoU of FSNet B2 across three seeds. All three runs give very close results, with the largest standard deviation being 0.0069 on the adjacent lane class.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU of FSNet B2 (FP32) on 408 test images, 320 $\times$ 160 grid, final epoch.}
+  \label{tab:tab4_4}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.5cm} >{\raggedright\arraybackslash}p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} @{}}
+    \toprule
+    \textbf{Seed} & \textbf{Non-road} & \textbf{Non-ego Road} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Road IoU} & \textbf{False Road Rate} \\
+    \midrule
+    0 & 0.9674 & 0.5298 & 0.8266 & 0.6781 & 0.8995 & 0.0117 \\
+    1 & 0.9678 & 0.5292 & 0.8277 & 0.6850 & 0.9008 & 0.0121 \\
+    2 & 0.9677 & 0.5245 & 0.8252 & 0.6712 & 0.9007 & 0.0121 \\
+    \textbf{Mean $\pm$ SD} & \textbf{0.9676 $\pm$ 0.0002} & \textbf{0.5278 $\pm$ 0.0029} & \textbf{0.8265 $\pm$ 0.0013} & \textbf{0.6781 $\pm$ 0.0069} & \textbf{0.9003 $\pm$ 0.0007} & \textbf{0.0120 $\pm$ 0.0003} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_2_training_curves.png}
+  \caption[Training curves of FSNet B2: (a) loss, (b) road IoU, (c) ego-lane IoU]{Training curves of FSNet B2 across three seeds: (a) loss, (b) road IoU, and (c) ego-lane IoU on the test set. Open circles show the ego-lane IoU on 408 full-label training images (seed 0).}
+  \label{fig:fig4_2}
+\end{figure}
+
+Figure~\ref{fig:fig4_2} shows that the three seeds converge almost identically, and test IoU stays nearly flat from around epoch 40. Meanwhile, the train--test gap on the ego lane grows gradually and reaches 0.047, 0.039, and 0.053 at epoch 60 across the three seeds, compared to 0.118 for the teacher. Although the model shows mild overfitting, test IoU does not decrease, so selecting the final epoch is reasonable.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.45\textwidth]{graphics/AI_figure/figures/fig4_3_confusion_matrix.png}
+  \caption{Row-normalized confusion matrix (\%) of FSNet B2, seed 0.}
+  \label{fig:fig4_3}
+\end{figure}
+
+As shown in Figure~\ref{fig:fig4_3}, the non-ego road class is the weakest, with 20.2\% of its pixels predicted as non-road. This class includes shoulders, parking areas, and turn-offs with unclear boundaries, and most training images assign label 254 to it. Between the two lanes, 4.1\% of ego-lane pixels are predicted as adjacent lane, while 9.1\% of adjacent-lane pixels are predicted as ego lane, showing that the model slightly expands the ego lane into the neighboring lane. From a safety standpoint, only 1.2\% of non-road pixels are misclassified as road.
+
+\subsection{Impact of Data, Resolution, and Knowledge Distillation}
+\label{sec:impact_data_kd}
+
+Table~\ref{tab:tab4_5} compares the configurations trained during development on the 320 $\times$ 160 grid across the same 408 test images. Here, ``pilot'' denotes the 2,826 full-label images, and each shard adds about 7,400 images with lane labels only.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU across development configurations (mean $\pm$ SD, where \textit{n} is the number of seeds).}
+  \label{tab:tab4_5}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{0.5cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} @{}}
+    \toprule
+    \textbf{Configuration} & \textbf{n} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Non-ego Road} & \textbf{Road IoU} \\
+    \midrule
+    FSNet-M 320$\times$160, pilot & 5 & 0.7517 $\pm$ 0.0061 & 0.5362 $\pm$ 0.0068 & 0.4417 $\pm$ 0.0029 & 0.8707 $\pm$ 0.0014 \\
+    FSNet-M 320$\times$160, + 1 shard & 5 & 0.7824 $\pm$ 0.0018 & 0.5968 $\pm$ 0.0066 & 0.4719 $\pm$ 0.0018 & 0.8730 $\pm$ 0.0010 \\
+    FSNet-M 320$\times$160, + 4 shards & 3 & 0.8032 $\pm$ 0.0028 & 0.6244 $\pm$ 0.0038 & 0.4562 $\pm$ 0.0036 & 0.8700 $\pm$ 0.0004 \\
+    FSNet B2 640$\times$320, pilot & 2 & 0.7795 $\pm$ 0.0007 & 0.5831 $\pm$ 0.0025 & 0.4489 $\pm$ 0.0018 & 0.8734 $\pm$ 0.0007 \\
+    FSNet B2 640$\times$320, + 1 shard & 1 & 0.8151 & 0.6553 & 0.4854 & 0.8798 \\
+    FSNet B2 640$\times$320, + 1 shard, KD & 3 & 0.8100 $\pm$ 0.0041 & 0.6484 $\pm$ 0.0066 & 0.5045 $\pm$ 0.0021 & 0.8927 $\pm$ 0.0017 \\
+    FSNet B2 640$\times$320, + 4 shards, KD & 3 & 0.8265 $\pm$ 0.0013 & 0.6781 $\pm$ 0.0069 & 0.5278 $\pm$ 0.0029 & 0.9003 $\pm$ 0.0007 \\
+    Teacher MiT-B2 640$\times$320, pilot & 1 & 0.8146 & 0.6619 & 0.5402 & 0.9091 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Three findings stand out from Table~\ref{tab:tab4_5}. First, adding lane-only data improves ego-lane IoU at both resolutions (from 0.7517 to 0.7824 and 0.8032 at 320 $\times$ 160). However, at 320 $\times$ 160, road IoU stays around 0.87 and non-ego road drops with 4 shards because most shard pixels have label 254. Second, moving to 640 $\times$ 320 with FSNet B2 and knowledge distillation boosts both road IoU (0.8700 to 0.8927) and non-ego road IoU (0.4562 to 0.5045). Third, the last two distilled models differ only in shard count (1 versus 4). Welch's t-test confirms that the 4-shard B2 model improves ego lane (+0.0165, \textit{t} = 6.6), adjacent lane (+0.0297, \textit{t} = 5.4), non-ego road (+0.0233, \textit{t} = 11.1), and road IoU (+0.0076, \textit{t} = 7.1), while the false road rate drops by 0.0009 (\textit{t} = $-$2.9), which is below the threshold.
+
+Compared to the teacher, FSNet B2 performs better on the ego lane (0.8265 vs.~0.8146) and adjacent lane (0.6781 vs.~0.6619), but scores lower on non-ego road (0.5278 vs.~0.5402) and road IoU (0.9003 vs.~0.9091). This likely occurs because the teacher only trained on the pilot set, while the student saw about 29,500 extra lane-labeled images. Finally, aside from the last pair, other rows change multiple factors together and some use only one or two seeds, so individual factor effects cannot be isolated completely.
+
+\subsection{Post-Quantization and On-Board Accuracy}
+\label{sec:post_quantization}
+
+Table~\ref{tab:tab4_6} and Figure~\ref{fig:fig4_4}a compare the FP32 model, our INT8 reference model, and the INT8 model running on the KV260 DPU for seed 0.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU of seed 0 before and after quantization on 408 test images.}
+  \label{tab:tab4_6}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} @{}}
+    \toprule
+    \textbf{Model} & \textbf{Non-road} & \textbf{Non-ego Road} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Road IoU} \\
+    \midrule
+    FP32, ONNX (PC) & 0.9674 & 0.5298 & 0.8266 & 0.6781 & 0.8995 \\
+    INT8 reference (PC) & 0.9671 & 0.5273 & 0.8223 & 0.6702 & 0.8985 \\
+    INT8 on DPU (KV260) & 0.9674 & 0.5278 & 0.8257 & 0.6734 & 0.8999 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Compared to FP32, the largest accuracy drop occurs on the adjacent lane class, at 0.0079 for the reference model and 0.0047 for the DPU. Meanwhile, road IoU drops by at most 0.001, and the INT8 reference mask matches the FP32 mask on 99.27\% of all pixels. Using 99.99th-percentile calibration also outperforms max-value calibration across all three road classes, such as 0.6702 versus 0.6672 on the adjacent lane. The DPU scores slightly higher than the reference model because it uses a different quantizer and calibration set, so they represent two separate quantization options rather than one being more accurate by design. However, the DPU's 200-image calibration list excluded only the 100 handoff test images instead of all 408 test images. Therefore, some calibration images may overlap with the test set, which has not yet been checked.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig4_4_int8_dpu_iou.png}
+  \caption[(a) Per-class IoU of FP32, INT8 reference, and INT8 on the DPU. (b) DPU accuracy on daytime and dark images]{(a) Per-class IoU of FP32, the INT8 reference, and INT8 on the DPU. (b) DPU accuracy split between daytime and dark images.}
+  \label{fig:fig4_4}
+\end{figure}
+
+Looking at lighting conditions in Figure~\ref{fig:fig4_4}b, DPU mIoU on the 57 dark images drops from 0.7572 to 0.7041. Even so, ego-lane IoU stays almost unchanged at 0.8248 compared to 0.8259 in daytime. Most of the drop comes from the non-ego road class (0.5549 down to 0.3997), which pulls road IoU down from 0.9134 to 0.8260.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_5_ego_iou_histogram.png}
+  \caption[Per-frame ego-lane IoU distribution on the KV260]{Per-frame ego-lane IoU distribution on the KV260 (rows 450--599 of the 1280 $\times$ 720 frame, 343 frames with an ego lane in the label).}
+  \label{fig:fig4_5}
+\end{figure}
+
+To evaluate what the controller actually receives, Figure~\ref{fig:fig4_5} shows per-frame accuracy. Across the 343 frames with an ego lane in the label, median IoU is 0.929 and 61.8\% of frames reach 0.9 or higher. On the other hand, 27 frames (7.9\%) score below 0.5, and 2.9\% score below 0.2. Thus, the mean IoU of 0.840 is pulled down by a small group of severe failures rather than uniformly weak predictions. At row 560 across 277 labeled frames, lane center error has a median of 10.0 pixels (on a 1280-pixel-wide frame) and a mean of 50.1 pixels, while 18.4\% of frames deviate by more than 100 pixels or fail to find a center.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.65\textwidth]{graphics/AI_figure/figures/fig4_6_qualitative_results.png}
+  \caption[KV260 DPU outputs on five test images]{KV260 DPU outputs on five test images. The numbers above the right column give the IoU of each image for the classes present in the label.}
+  \label{fig:fig4_6}
+\end{figure}
+
+Figure~\ref{fig:fig4_6} illustrates five representative test cases. In (a) and (c), even under strong backlight, all four classes are separated cleanly with IoU values of 0.90 or higher. In (b), a wide road shoulder is only partially segmented (non-ego road IoU of 0.27), which matches the weakness seen in Figure~\ref{fig:fig4_3}. In the nighttime frame (d), the ego lane still reaches 0.84, though the model predicts an extra adjacent-lane region not present in the label. Finally, in (e), the label contains no lane classes, yet the model predicts reasonable ego and adjacent lanes. Frames like this lower IoU despite usable outputs, showing a limitation of BDD100K ground-truth labels.
+
+\subsection{On-Board Latency and Power Consumption}
+\label{sec:latency_power}
+
+Table~\ref{tab:tab4_7} reports the median per-stage latency across 408 frames on the KV260. JPEG decoding (17.2 ms) is excluded because live camera frames do not require decoding.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Per-stage latency of the AI pipeline on KV260 (ms, 408 frames).}
+  \label{tab:tab4_7}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{3.8cm}@{}}
+    \toprule
+    \textbf{Stage} & \textbf{Engine} & \textbf{Median} & \textbf{p95} & \textbf{Notes} \\
+    \midrule
+    Pre-processing (standard path) & A53 & 55.29 & 55.69 &  \\
+    Pre-processing (fast LUT path) & A53 & 42.84 & 43.10 & Identical INT8 input (408/408) \\
+    FSNet B2 inference & DPU & 3.09 & 3.15 &  \\
+    Full-mask post-processing & A53 & 10.60 & 10.74 &  \\
+    Lane-band post-processing & A53 & 4.34 & 4.41 & Identical output (408/408) \\
+    Total (standard path) &  & 69.00 & 69.44 & $\approx$ 14.5 FPS \\
+    Total (fast path) &  & 50.39 & 50.66 & $\approx$ 19.8 FPS \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The DPU runs the entire FSNet B2 network in 3.09 ms, which is only about 6\% of the fast-path frame time. The remaining time is spent on Python pre-processing and post-processing on a single Cortex-A53 core. Specifically, fast-path pre-processing alone (42.84 ms) takes about 14 times longer than DPU inference. Note that the totals in Table~\ref{tab:tab4_7} sum the medians of sequential stages rather than pipelined end-to-end runs. Once the stages overlap as designed in Section~\ref{sec:execution_flow}, overall throughput will be set by the slowest stage.
+
+For power consumption, average SOM power is 4.80 W when the DPU is idle and 5.79 W during execution, ranging from 5.42 W to 6.31 W. Because each frame invoked the DPU twice during this benchmark to verify the fast path, the measured active power may be slightly higher than in normal use.
+
+\subsection{Comparison with Related Work}
+\label{sec:comparison_related}
+
+Table~\ref{tab:tab4_8} compares FSNet B2 against the three related works from Section~\ref{sec:related_work}. For our system, we report the three-seed mean FP32 drivable area IoU (merging ego and adjacent lanes), which matches the metrics of prior studies most closely.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Comparison with related works.}
+  \label{tab:tab4_8}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.7cm} >{\raggedright\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}p{1.5cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}p{1.3cm} >{\raggedright\arraybackslash}p{1.8cm}@{}}
+    \toprule
+    \textbf{Study} & \textbf{Hardware} & \textbf{Input Size} & \textbf{Drivable Area} & \textbf{Speed} & \textbf{Power} & \textbf{Parameters} \\
+    \midrule
+    YOLOP & TITAN Xp and Jetson TX2 GPUs & 640$\times$384 & 91.5\% mIoU (BDD100K val) & 41 FPS and 23 FPS & -- & 7.9M \\
+    HybridNets & V100 GPU & 640$\times$384 & 90.5\% mIoU (BDD100K val) & 37 ms (FP16, batch 1) & -- & 12.83M \\
+    Tatar and Bayar & KV260, DPU & 512$\times$320 & 83.78\% FP32 and 82.65\% INT8 (QAT) & 22.15 FPS & 7.19 W & -- \\
+    FSNet B2 (ours) & KV260, DPU B4096 + A53 & 640$\times$320 & 0.870 $\pm$ 0.003 IoU, 0.921 $\pm$ 0.002 2-class mIoU (408 images) & 3.09 ms DPU, 50.4--69.0 ms total & 5.79 W (SOM) & 1.32M \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+This comparison serves only as a reference because of four methodological differences. First, the test sets differ, with 10,000 BDD100K validation images versus our 408 video-split test images. Second, class definitions differ, since YOLOP merges drivable areas into one class against background while we separate ego and adjacent lanes. Third, our system crops the bottom 120 rows of each frame. Finally, power measurement scopes may vary across studies.
+
+Even so, FSNet B2 shows clear hardware advantages. It has only 1.32 million parameters, which is about 9.8 times fewer than HybridNets and 6 times fewer than YOLOP, and DPU inference takes just 3.09 ms per frame. Moreover, separating the ego and adjacent lanes directly supports lane following and lane changes, while the INT8 path is verified bit-for-bit from pre-processing to logits. Active SOM power (5.79 W) is also lower than the 7.19 W reported by Tatar and Bayar, although measurement boundaries may differ. On the other hand, drivable area accuracy remains lower than YOLOP and HybridNets, and full-pipeline speed (about 19.8 FPS on the fast path) is slower than Tatar and Bayar's 22.15 FPS because of Python pre-processing on the A53.
+
+\subsection{Phase 1 Objective Assessment}
+\label{sec:phase1_assessment}
+
+Table~\ref{tab:tab4_9} compares our Phase 1 outcomes against the objectives defined in Chapters 1 and 3. Because several objectives are only partially achieved or remain open in Phase 1, they are clearly documented and scheduled for Phase 2.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Assessment of Phase 1 objectives for the AI subsystem.}
+  \label{tab:tab4_9}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}p{5.8cm} >{\raggedright\arraybackslash}p{3.8cm}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Result} & \textbf{Status} \\
+    \midrule
+    Road IoU \textgreater{} 0.9 without overfitting & FP32: 0.9003 $\pm$ 0.0007, INT8 reference: 0.8985, and DPU: 0.8999. Ego-lane train--test gap is 0.039--0.053 with no test IoU drop & Met in FP32 (near threshold). Quantized models sit within 0.0015 below threshold \\
+    Fewer parameters and operations than baselines & 1.32M parameters and 0.7248 GMAC, compared to 12.83M for HybridNets and 7.9M for YOLOP & Met \\
+    30 FPS on KV260 & 69.0 ms (14.5 FPS) standard and 50.4 ms (19.8 FPS) fast path, while DPU alone takes 3.09 ms & Not met due to A53 software bottleneck \\
+    Run on custom CNN IP & Currently running on the DPU baseline, while the handoff package and bit-exact reference model are ready & Not yet implemented \\
+    Run with live camera stream & Test images are read from files and processed one by one & Not yet implemented \\
+    Evaluate on an independent test set (model-car domain) & Only 408 BDD100K test images are available, and they were also used for configuration selection & Not yet implemented \\
+    Send results to the controller & The 932-byte packet format is defined and verified on PC & Not yet integrated on board \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Section~\ref{sec:phase2_plan} schedules these open items in the Phase 2 plan.
+
+\section{FPGA Subsystem Implementation and Evaluation}
+\label{sec:fpga_implementation}
+\label{sec:fpga-impl}
+\label{sec:fpga-res}
+
+\begingroup\sloppy
+Building on the algorithmic specification in Section~\ref{sec:fpga-pipeline},
+this section details the RTL realization of the lane-detection pipeline on the
+KV260 programmable logic and its integration with the processing system. All
+module, signal, and parameter identifiers match the RTL sources. The section
+establishes shared RTL conventions (Section~\ref{sec:fpga-rtl-org}) and reused
+streaming blocks (Section~\ref{sec:fpga-shared}), details the five IP cores
+(Sections~\ref{sec:fpga-impl-gray}--\ref{sec:fpga-impl-hough}), and closes with
+system integration, PS-side software, and verification
+(Sections~\ref{sec:fpga-integration}--\ref{sec:fpga-verif}). Measured results
+are reported in Sections~\ref{sec:fpga-res-setup}--\ref{sec:fpga-res-related}.
+
+\subsection{RTL Organization and Conventions}
+\label{sec:fpga-rtl-org}
+
+\textbf{Module hierarchy.} Each IP core follows a two-language hierarchy
+(Table~\ref{tab:fpga-hierarchy}): a top-level Verilog wrapper referenced by the
+Vivado block design (Section~\ref{sec:fpga-integration}), enclosing
+SystemVerilog submodules that implement all logic. Wrapper ports use plain
+vectors so Vivado groups them into AXI4-Stream and AXI4-Lite interfaces. The
+Sobel and hysteresis wrappers also generate the shared pipeline enable
+directly, whereas the NMS core places this assembly inside \texttt{nms\_\allowbreak{}thr}.
+
+\begin{table}[H]
+    \centering
+    \caption{Module hierarchy of the lane-detection IP cores.}
+    \label{tab:fpga-hierarchy}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Wrapper (Verilog)} & \textbf{Level 2 (SystemVerilog)} & \textbf{Level 3 (SystemVerilog)} \\
+        \midrule
+        \texttt{gray\_\allowbreak{}converter}  & \texttt{skid\_\allowbreak{}buffer} ($\times 2$), \texttt{gray\_\allowbreak{}core} & --- \\
+        \texttt{sobel\_\allowbreak{}wrapper}   & \texttt{frame\_\allowbreak{}ctrl}, \texttt{line\_\allowbreak{}buffer}, \texttt{window}, & --- \\
+                                  & \texttt{sobel\_\allowbreak{}core}, \texttt{skid\_\allowbreak{}buffer}               &     \\
+        \texttt{nms\_\allowbreak{}wrapper}     & \texttt{nms\_\allowbreak{}thr} & \texttt{frame\_\allowbreak{}ctrl}, \texttt{line\_\allowbreak{}buffer}, \texttt{window}, \texttt{nms\_\allowbreak{}core}, \texttt{thr\_\allowbreak{}histogram}, \texttt{thr\_\allowbreak{}otsu} (with \texttt{mul\_\allowbreak{}chunk} $\times 3$), \texttt{skid\_\allowbreak{}buffer} \\
+        \texttt{hys\_\allowbreak{}wrapper}     & \texttt{hys\_\allowbreak{}double\_\allowbreak{}thr}, \texttt{frame\_\allowbreak{}ctrl},          & --- \\
+                                  & \texttt{hys\_\allowbreak{}core}, \texttt{skid\_\allowbreak{}buffer}                 &     \\
+        \texttt{hough\_\allowbreak{}wrapper}   & \texttt{hough\_\allowbreak{}core} & \texttt{hough\_\allowbreak{}fifo}, \texttt{hough\_\allowbreak{}lane} ($\times 45$), \texttt{hough\_\allowbreak{}peak}, \texttt{hough\_\allowbreak{}axil}; package \texttt{hough\_\allowbreak{}pkg} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Clock, reset, and flow control.} All modules share one clock
+(\texttt{aclk}) and an asynchronous active-low reset (\texttt{aresetn}), coded
+as \texttt{always\_\allowbreak{}ff @(posedge aclk or negedge aresetn)}. Following AMD reset
+guidelines~\cite{wp272}, reset applies only to control state (valid bits, FSM
+states, counters, and flags) and registers with defined initial values
+(thresholds, Hough outputs, and the register map). Pipeline datapath registers
+and memories omit reset to enable DSP slice and Block RAM
+inference~\cite{ug573}, \cite[Ch.~HDL Coding Techniques (Simple Dual-Port Block RAM with Single Clock)]{ug901}; valid and border flags mask stale values until real data
+arrives, with \texttt{skid\_\allowbreak{}buffer} as the sole exception that also clears its
+two data registers. Stream ports follow the AXI4-Stream
+\texttt{tvalid}/\texttt{tready} handshake, and each core advances or stalls its
+internal pipeline through a single shared enable (\texttt{!p\_\allowbreak{}valid | p\_\allowbreak{}ready}).
+
+\textbf{Memories.} All on-chip memories---from line buffers to Hough
+accumulators---are inferred from synchronous-read RTL arrays annotated with
+\texttt{(* ram\_\allowbreak{}style = "block" *)}, rather than instantiated from vendor IP.
+
+\textbf{Language constructs and naming.} SystemVerilog modules use
+\texttt{logic}, \texttt{always\_\allowbreak{}ff} and \texttt{always\_\allowbreak{}comb}, enumerated FSM
+states, packed multidimensional arrays for windows, and elaboration-time
+\texttt{\$error} guards for unsupported parameters (e.g., weight sum
+$\neq 2^{16}$ in \texttt{gray\_\allowbreak{}core} or $W < 3$ in \texttt{hys\_\allowbreak{}core}); shared
+Hough constants, lookup tables, and the packed peak type reside in
+\texttt{hough\_\allowbreak{}pkg}. Naming uses \texttt{s\_\allowbreak{}axis\_\allowbreak{}*} and \texttt{m\_\allowbreak{}axis\_\allowbreak{}*}
+for streams, \texttt{s\_\allowbreak{}axi\_\allowbreak{}*} for AXI4-Lite, \texttt{u\_\allowbreak{}*} for instances,
+uppercase parameters (\texttt{W}, \texttt{H}, \texttt{DATA\_\allowbreak{}W}), and
+stage-prefixed pipeline registers (e.g., \texttt{v2\_\allowbreak{}addr}, \texttt{s2\_\allowbreak{}row}).
+
+\subsection{Shared Streaming Blocks}
+\label{sec:fpga-shared}
+% skid_buffer, frame_ctrl, line_buffer, window.
+
+Four modules are reused across multiple pipeline stages: \texttt{skid\_\allowbreak{}buffer},
+\texttt{frame\_\allowbreak{}ctrl}, \texttt{line\_\allowbreak{}buffer}, and \texttt{window}
+(Table~\ref{tab:fpga-shared-inst}). Only \texttt{frame\_\allowbreak{}ctrl} and
+\texttt{line\_\allowbreak{}buffer} depend on the frame width $W = 1280$; hysteresis omits
+\texttt{line\_\allowbreak{}buffer} and \texttt{window} for the feedback requirements
+detailed in Section~\ref{sec:fpga-impl-hys-core}.
+
+\begin{table}[H]
+    \centering
+    \caption{Instances of the shared streaming blocks.}
+    \label{tab:fpga-shared-inst}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Block} & \textbf{Core} & \textbf{Configuration} & \textbf{Result} \\
+        \midrule
+        \texttt{skid\_\allowbreak{}buffer} & Grayscale, input  & $B = 4$, $u = 1$  & $W_{\text{bus}} = 44$ \\
+                              & Grayscale, output & $B = 1$, $u = 1$  & $W_{\text{bus}} = 14$ \\
+                              & Sobel, output     & $B = 2$, $u = 1$  & $W_{\text{bus}} = 24$ \\
+                              & NMS, output       & $B = 2$, $u = 12$ & $W_{\text{bus}} = 35$ \\
+                              & Hysteresis, output& $B = 1$, $u = 1$  & $W_{\text{bus}} = 14$ \\
+        \midrule
+        \texttt{frame\_\allowbreak{}ctrl}  & Sobel      & \texttt{DATA\_\allowbreak{}W} $= 8$  & Grayscale intensity \\
+                              & NMS        & \texttt{DATA\_\allowbreak{}W} $= 13$ & Magnitude and sector index \\
+                              & Hysteresis & \texttt{DATA\_\allowbreak{}W} $= 2$  & Two-bit threshold label \\
+        \midrule
+        \texttt{line\_\allowbreak{}buffer} & Sobel & \texttt{DATA\_\allowbreak{}W} $= 8$  & $16$-bit entry, $20\,480$ bits \\
+                              & NMS   & \texttt{DATA\_\allowbreak{}W} $= 13$ & $26$-bit entry, $33\,280$ bits \\
+        \midrule
+        \texttt{window}       & Sobel & \texttt{DATA\_\allowbreak{}W} $= 8$, reflect-101 & $144$ unreset bits \\
+                              & NMS   & \texttt{DATA\_\allowbreak{}W} $= 13$, zero       & $234$ unreset bits \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsubsection{Skid Buffer}
+\label{sec:fpga-skid}
+
+\texttt{skid\_\allowbreak{}buffer} registers both the forward (\texttt{tvalid}/payload) and
+reverse (\texttt{tready}) paths at stage boundaries while absorbing one
+in-flight beat under backpressure~\cite{laforest_skid,zipcpu2019,abbas2018,pg085}. Each core instantiates one buffer on
+its output, except grayscale (which adds a 4-byte input buffer for AXI DMA
+words~\cite[Ch.~3]{pg021}) and Hough (which terminates into AXI4-Lite registers;
+Section~\ref{sec:fpga-impl-hough}). Internally, all seven payload and sideband signals pack into a single
+opaque vector (RTL \texttt{localparam W}) of width
+\begin{equation}
+    W_{\text{bus}} = 8B + 2B + 1 + i + d + u,
+    \label{eq:fpga-skid-width}
+\end{equation}
+where $B$ is the data width in bytes, $i = d = 1$ (\texttt{tid},
+\texttt{tdest}), and $u$ is the \texttt{tuser} width
+(Table~\ref{tab:fpga-shared-inst}).
+
+\textbf{Architecture and FSM.} Two $W_{\text{bus}}$-bit registers form the
+datapath (Figure~\ref{fig:fpga-skid-arch}): \texttt{buffer\_\allowbreak{}data} drives
+\texttt{m\_\allowbreak{}axis} directly, while \texttt{skid\_\allowbreak{}data} captures the in-flight
+beat on backpressure. A three-state Moore FSM (\textsc{Empty}, \textsc{One},
+\textsc{Full})
+drives \texttt{m\_\allowbreak{}axis\_\allowbreak{}tvalid = (state != EMPTY)} and registers
+\texttt{s\_\allowbreak{}axis\_\allowbreak{}tready} from the \textit{next} state
+(\texttt{tready\_\allowbreak{}reg <= (next\_\allowbreak{}state != FULL)}), closing the slave port one
+cycle earlier upon entering \textsc{Full} to prevent data loss. In steady state
+(\textsc{One}), the buffer sustains one beat per clock cycle with one cycle of
+latency.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/skid_buffer_architecture.png}
+    \caption{Skid buffer architecture.}
+    \label{fig:fpga-skid-arch}
+\end{figure}
+
+\subsubsection{Frame Controller}
+\label{sec:fpga-frame-ctrl}
+
+\texttt{frame\_\allowbreak{}ctrl} sequences the three $3 \times 3$ stages---Sobel
+(Section~\ref{sec:fpga-impl-sobel}), NMS (Section~\ref{sec:fpga-impl-nms}), and
+hysteresis (Section~\ref{sec:fpga-impl-hys})---configured by $W$ and
+\texttt{DATA\_\allowbreak{}W} (Table~\ref{tab:fpga-shared-inst}). Because the stream carries no coordinates
+(Section~\ref{sec:fpga-data-conv}), the module counts accepted beats to
+generate \texttt{push}, line-buffer column addresses, and window border
+flags~\cite[Sec.~1.7.4, Sec.~2.2.1 (Fig.~2.12), and Sec.~9.1.1 (Fig.~9.7)]{bailey2023}.
+
+\textbf{Architecture and FSM.} Figure~\ref{fig:fpga-fc-arch} shows the four
+internal blocks:
+\begin{itemize}
+    \item \textbf{Handshake multiplexers:} In \textsc{Priming} and
+    \textsc{Running}, \texttt{push = en \&\& frame\_\allowbreak{}valid} and
+    \texttt{frame\_\allowbreak{}ready = push}; in \textsc{Padding} and \textsc{Flushing},
+    \texttt{push = en} and \texttt{frame\_\allowbreak{}ready = 0} so internal pushes drain
+    the final row with the input port closed.
+    \item \textbf{Counters and addresses:} Column counter \texttt{col\_\allowbreak{}x} wraps
+    at \texttt{X\_\allowbreak{}LAST} ($W - 1$), while 2-bit row counter \texttt{row\_\allowbreak{}y}
+    increments on each wrap and saturates at $3$. Write address
+    \texttt{wr\_\allowbreak{}col} equals \texttt{col\_\allowbreak{}x}, and look-ahead read address
+    \texttt{rd\_\allowbreak{}col} equals $(\texttt{col\_\allowbreak{}x} + 1) \bmod W$.
+    \item \textbf{FSM and flag decoder:} The four-state FSM
+    sequences
+    priming, steady-state streaming, truncated-row padding (\textsc{Padding}),
+    and final-row draining (\textsc{Flushing}, ended by \texttt{last\_\allowbreak{}flush}
+    which resets the counters). Combinational logic derives the seven window
+    flags; all force low when
+    \texttt{push = 0}. Because the window center lags the written pixel by one
+    row and one column, the first and last image columns align with $x = 1$ and
+    $x = 0$, respectively.
+    \item \textbf{Error detector:} Sticky \texttt{frame\_\allowbreak{}err} latches if
+    \texttt{frame\_\allowbreak{}tlast} arrives when $\texttt{col\_\allowbreak{}x} \neq \texttt{X\_\allowbreak{}LAST}$
+    or $\texttt{row\_\allowbreak{}y} = 0$; it is diagnostic only, as \textsc{Padding} and
+    \textsc{Flushing} restore alignment automatically.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/frame_ctrl_architecture.png}
+    \caption{Frame controller architecture.}
+    \label{fig:fpga-fc-arch}
+\end{figure}
+
+\subsubsection{Line Buffer}
+\label{sec:fpga-line-buf}
+
+\texttt{line\_\allowbreak{}buffer} caches rows $r-2$ and $r-1$ ahead of \texttt{window} in
+Sobel and NMS (Table~\ref{tab:fpga-shared-inst})~\cite[Sec.~4.2.3 (Figs.~4.14--4.15) and Sec.~5.4.1 (Fig.~5.13)]{bailey2023}. It packs $\{\texttt{top},\; \texttt{mid}\}$ into
+a single $W \times (2\cdot\texttt{DATA\_\allowbreak{}W})$ simple dual-port Block RAM
+inferred by synthesis (post-implementation utilization is reported in
+Section~\ref{sec:fpga-res-util}).
+
+\textbf{Architecture and operation.} Figure~\ref{fig:fpga-lb-arch} shows the
+synchronous datapath. On each rising edge of \texttt{aclk} with
+\texttt{push\_\allowbreak{}en = 1} at column $x$, two non-blocking accesses execute
+concurrently:
+\begin{itemize}
+    \item \textbf{Look-ahead read:} Entry \texttt{rd\_\allowbreak{}col} ($(x+1) \bmod W$)
+    loads into $\{\texttt{top},\; \texttt{mid}\}$, absorbing the 1-cycle Block
+    RAM latency so rows $r-2$ and $r-1$ align with the next incoming pixel.
+    \item \textbf{Row-shift write:} $\{\texttt{mid},\; \texttt{data\_\allowbreak{}in}\}$
+    writes to \texttt{wr\_\allowbreak{}col} ($x$), promoting row $r-1$ to future
+    \texttt{top} and storing row $r$ as future \texttt{mid}.
+\end{itemize}
+Because \texttt{rd\_\allowbreak{}col} leads \texttt{wr\_\allowbreak{}col} by one column, the two ports
+never collide for $W \ge 2$; when \texttt{push\_\allowbreak{}en = 0}, \texttt{top} and
+\texttt{mid} hold their values.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/drawio/lb_architecture.png}
+    \caption{Line buffer architecture.}
+    \label{fig:fpga-lb-arch}
+\end{figure}
+
+
+\subsubsection{Window}
+\label{sec:fpga-window}
+
+\texttt{window} shifts the incoming vertical column
+$\{\texttt{top\_\allowbreak{}line},\; \texttt{mid\_\allowbreak{}line},\; \texttt{push\_\allowbreak{}data}\}$ into a
+registered $3 \times 3$ packed neighborhood and applies border substitution in
+Sobel (\texttt{ZERO\_\allowbreak{}BORDER = 0}, reflect-101) and NMS
+(\texttt{ZERO\_\allowbreak{}BORDER = 1}, zero); instances appear in
+Table~\ref{tab:fpga-shared-inst}. Because
+\texttt{ZERO\_\allowbreak{}BORDER} is resolved at elaboration time, synthesis retains only
+the active branch.
+
+\textbf{Architecture and operation.} Both the internal shift buffer
+\texttt{raw} and output register \texttt{window} are unreset 3-D packed arrays
+(\texttt{logic [2:0]\allowbreak [2:0]\allowbreak [DATA\_\allowbreak{}W-1:0]};
+Figure~\ref{fig:fpga-win-arch}): row~\texttt{2} holds $r-2$, \texttt{1} holds
+$r-1$, and \texttt{0} holds $r$, while column~\texttt{2} receives the newest
+pixel ($c$) down to column~\texttt{0} ($c-2$). Combinationally, the shifted
+rows $\{\texttt{in}_k,\; \texttt{raw}[k][2:1]\}$ ($k \in \{0, 1, 2\}$) pass
+through separable border substitution---vertical before horizontal---resolving all four corners without extra
+logic. On \texttt{push\_\allowbreak{}en = 1}, \texttt{raw} latches the unmodified shift so
+border values never corrupt subsequent columns, while \texttt{window} latches
+the border-substituted output (1-cycle latency). Independently,
+\texttt{w\_\allowbreak{}valid}, \texttt{w\_\allowbreak{}sof}, and \texttt{w\_\allowbreak{}eof} register on
+\texttt{en = 1} with asynchronous reset; this remains aligned because
+\texttt{frame\_\allowbreak{}ctrl}'s \texttt{push} already includes \texttt{en} and forces
+all \texttt{win\_\allowbreak{}*} flags low whenever \texttt{push = 0}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/lane/drawio/window_architecure.png}
+    \caption{Window architecture.}
+    \label{fig:fpga-win-arch}
+\end{figure}
+
+\subsection{Grayscale Converter}
+\label{sec:fpga-impl-gray}
+
+\texttt{gray\_\allowbreak{}converter} realizes Equation~\eqref{eq:fpga-gray} with the
+$Q0.16$ weights of Table~\ref{tab:fpga-gray-bitwidth} as a four-stage pipeline
+without division, rounding hardware, or saturation logic. Module parameters
+\texttt{COEF\_\allowbreak{}R}, \texttt{COEF\_\allowbreak{}G}, and \texttt{COEF\_\allowbreak{}B} (defaulting to
+BT.709; BT.601 selectable without datapath changes) are checked at elaboration
+time ($\texttt{SUM} = 2^{16}$). \texttt{u\_\allowbreak{}skid\_\allowbreak{}in} (4~bytes) and
+\texttt{u\_\allowbreak{}skid\_\allowbreak{}out} (1~byte) isolate both boundaries. The 32-bit input packs
+$\{\text{pad}, R, B, G\}$ (Section~\ref{sec:fpga-ps-sw}), discarding the pad
+byte; the 1-bit \texttt{tuser} ports support standalone use and are unused in
+the integrated chain (Table~\ref{tab:fpga-data-conv}).
+
+\textbf{Architecture and datapath.} Figure~\ref{fig:fpga-gray-arch} and
+Table~\ref{tab:fpga-gray-stages} map the computation onto stages S1--S4 inside
+\texttt{gray\_\allowbreak{}core}, with one multiply or accumulation step per stage while a
+parallel 4-bit shift register (\texttt{valid\_\allowbreak{}bit}) and sideband pipeline carry
+\texttt{tuser}/\texttt{tlast}. All products widen to $24$~bits (green peaks at
+$255 \times 46\,871 = 11\,952\,105$). In S4, the accumulator reaches at most
+\begin{equation}
+    255 \times (C_R + C_G + C_B) + 2^{15} = 255 \times 2^{16} + 2^{15}
+    = 16\,744\,448 < 2^{24},
+    \label{eq:fpga-gray-max}
+\end{equation}
+leaving $32\,768$ counts of headroom without saturation; division by $2^{16}$
+reduces to slicing bits~\texttt{[23:16]}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/gray_converter_arch.png}
+    \caption{Grayscale converter architecture.}
+    \label{fig:fpga-gray-arch}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Pipeline stages of the grayscale core.}
+    \label{tab:fpga-gray-stages}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X c}
+        \toprule
+        \textbf{Stage} & \textbf{Operation} & \textbf{Width} \\
+        \midrule
+        S1 & Unpack \texttt{rgb\_\allowbreak{}pixel[23:0]} into $R$, $B$, $G$ & $3 \times 8$ \\
+        S2 & Multiply each channel by \texttt{COEF\_\allowbreak{}*}           & $3 \times 24$ \\
+        S3 & Add $R + B$; pass $G$ product through               & $24$ \\
+        S4 & Add $(R{+}B) + G + 2^{15}$, slice \texttt{[23:16]} & $24 \to 8$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Timing.} A single enable (\texttt{en = !valid\_\allowbreak{}bit[3] | gray\_\allowbreak{}ready})
+gates S1--S4 and drives \texttt{rgb\_\allowbreak{}ready}, freezing all stages in the same
+cycle under backpressure. End-to-end latency
+is six cycles ($1$ in \texttt{u\_\allowbreak{}skid\_\allowbreak{}in}, $4$ in \texttt{gray\_\allowbreak{}core}, $1$ in
+\texttt{u\_\allowbreak{}skid\_\allowbreak{}out}) at one pixel per clock.
+
+\subsection{Sobel IP}
+\label{sec:fpga-impl-sobel}
+
+\texttt{sobel\_\allowbreak{}wrapper} implements the kernels, $L_1$ magnitude, and four
+orientation sectors of Section~\ref{sec:fpga-sobel} without multipliers. \texttt{s\_\allowbreak{}axis\_\allowbreak{}tuser} is omitted
+because \texttt{frame\_\allowbreak{}ctrl} regenerates frame markers internally, and the
+16-bit output packs $\{3\text{'b000},\; \mathit{dir}[1{:}0],\; G[10{:}0]\}$
+(Table~\ref{tab:fpga-data-conv}).
+
+\textbf{Wrapper and core architecture.} Figure~\ref{fig:fpga-sobel-wrap} shows
+the assembly of \texttt{frame\_\allowbreak{}ctrl}, \texttt{line\_\allowbreak{}buffer}, \texttt{window}
+(\texttt{ZERO\_\allowbreak{}BORDER = 0}), \texttt{sobel\_\allowbreak{}core}, and a 2-byte
+\texttt{u\_\allowbreak{}skid\_\allowbreak{}out}; no input skid buffer is needed because
+\texttt{gray\_\allowbreak{}converter} presents a registered output. The $3 \times 3$ window
+crosses the Verilog wrapper as a flat 72-bit vector. Inside
+\texttt{sobel\_\allowbreak{}core} (Figure~\ref{fig:fpga-sobel-core}), stage~1 registers the
+signed gradients \texttt{gx} and \texttt{gy}, combinational logic derives
+magnitude and sector, and stage~2 registers the packed 16-bit \texttt{pixel}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/sobel_wrapper_arch.png}
+    \caption{Sobel IP architecture.}
+    \label{fig:fpga-sobel-wrap}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/sobel_core_arch.png}
+    \caption{Sobel core architecture.}
+    \label{fig:fpga-sobel-core}
+\end{figure}
+
+\textbf{Multiplier-free RTL arithmetic.}
+\begin{itemize}
+    \item \textbf{Kernels and sign convention:} Weights $\{1, 2, 1\}$ in
+    Equation~\eqref{eq:fpga-sobel-kernels} reduce to 1-bit wire shifts and
+    two's-complement negation (six-term signed sums). Placing positive weights
+    on the left column computes $-G_x$ and $+G_y$, leaving magnitudes unchanged
+    while diagonal sector selection (Table~\ref{tab:fpga-nms-dir}) tests
+    opposite sign bits (\texttt{sx = gx[10] \^{} gy[10]}).
+    \item \textbf{Bit widths:} Because $|G_x|, |G_y| \le 1020 < 1024$, 11-bit
+    signed registers never hit $-1024$; each absolute value therefore inverts
+    and increments only the lower 10~bits, and summing them yields 11-bit
+    unsigned $G$ without saturation.
+    \item \textbf{Shift-and-add $\tan 22.5^{\circ}$:} Truncating the $Q0.16$
+    expansion of $27\,146 \approx 2^{16}\tan 22.5^{\circ}$,
+    \begin{equation}
+        27\,146 \cdot 2^{-16}
+        = 2^{-2} + 2^{-3} + 2^{-5} + 2^{-7} + 2^{-13} + 2^{-15},
+        \label{eq:fpga-sobel-tan-exact}
+    \end{equation}
+    to its four leading terms,
+    \begin{equation}
+        \tan 22.5^{\circ} \approx 2^{-2} + 2^{-3} + 2^{-5} + 2^{-7} = 0.4140625,
+        \label{eq:fpga-sobel-tan}
+    \end{equation}
+    computes \texttt{tangx} and \texttt{tangy} with three shift-and-add
+    operations ($0.0074^{\circ}$ boundary shift, to $22.4926^{\circ}$).
+\end{itemize}
+
+\textbf{Timing.} A single enable (\texttt{sobel\_\allowbreak{}en = !p\_\allowbreak{}valid | p\_\allowbreak{}ready})
+gates \texttt{frame\_\allowbreak{}ctrl}, \texttt{window}, and \texttt{sobel\_\allowbreak{}core} together.
+After priming, the IP sustains one pixel per cycle with four cycles of latency
+($1$ in \texttt{window}, $2$ in \texttt{sobel\_\allowbreak{}core}, $1$ in
+\texttt{u\_\allowbreak{}skid\_\allowbreak{}out}).
+
+\subsection{NMS and Otsu Threshold IP}
+\label{sec:fpga-impl-nms}
+
+\texttt{nms\_\allowbreak{}wrapper} instantiates \texttt{nms\_\allowbreak{}thr} (parameters \texttt{W} $= 1280$,
+\texttt{T\_\allowbreak{}INIT} $= 0$) to run non-maximum suppression
+(Section~\ref{sec:fpga-nms}) and Otsu threshold search
+(Section~\ref{sec:fpga-otsu}) in parallel on a single input stream. \texttt{s\_\allowbreak{}axis\_\allowbreak{}tuser} is omitted as in
+Sobel, \texttt{nms\_\allowbreak{}err} exposes \texttt{frame\_\allowbreak{}ctrl}'s sticky error flag, and
+the 12-bit \texttt{m\_\allowbreak{}axis\_\allowbreak{}tuser} packs $\{\texttt{t\_\allowbreak{}high\_\allowbreak{}next}[10{:}0],\;
+\texttt{p\_\allowbreak{}sof}\}$ inline so the computed threshold stays aligned with the frame
+it governs.
+
+\textbf{Top-level assembly.} Inside \texttt{nms\_\allowbreak{}thr}
+(Figure~\ref{fig:fpga-nms-wrap}), the incoming stream forks into two branches:
+\begin{itemize}
+    \item \textbf{Suppression branch:} Reuses \texttt{frame\_\allowbreak{}ctrl},
+    \texttt{line\_\allowbreak{}buffer}, and \texttt{window} (\texttt{DATA\_\allowbreak{}W} $= 13$,
+    \texttt{ZERO\_\allowbreak{}BORDER} $= 1$; Table~\ref{tab:fpga-shared-inst}) on
+    \texttt{s\_\allowbreak{}axis\_\allowbreak{}tdata[12:0]}, feeding \texttt{nms\_\allowbreak{}core} and a 2-byte
+    \texttt{u\_\allowbreak{}skid\_\allowbreak{}out} ($u = 12$). All registers in this branch share one
+    enable, \texttt{nms\_\allowbreak{}en = !p\_\allowbreak{}valid | p\_\allowbreak{}ready}.
+    \item \textbf{Threshold branch:} Taps the 10-bit bin index
+    \texttt{pix\_\allowbreak{}bin = s\_\allowbreak{}axis\_\allowbreak{}tdata[10:1]} ($L_1 \gg 1$) into
+    \texttt{thr\_\allowbreak{}histogram} and \texttt{thr\_\allowbreak{}otsu}.
+\end{itemize}
+To keep both branches lockstep, \texttt{s\_\allowbreak{}axis\_\allowbreak{}tready = fc\_\allowbreak{}ready \& hist\_\allowbreak{}ready},
+\texttt{u\_\allowbreak{}frame\_\allowbreak{}ctrl} sees \texttt{frame\_\allowbreak{}valid = s\_\allowbreak{}axis\_\allowbreak{}tvalid \& hist\_\allowbreak{}ready},
+and the histogram counts only accepted beats
+(\texttt{pix\_\allowbreak{}valid = s\_\allowbreak{}axis\_\allowbreak{}tvalid \& s\_\allowbreak{}axis\_\allowbreak{}tready}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/nms_thr_arch.png}
+    \caption{NMS and threshold IP architecture.}
+    \label{fig:fpga-nms-wrap}
+\end{figure}
+
+\subsubsection{Suppression Core}
+\label{sec:fpga-impl-nms-core}
+
+\texttt{nms\_\allowbreak{}core} is a single registered stage
+gated by \texttt{nms\_\allowbreak{}en}. Combinationally, a 4:1 multiplexer selects the
+neighbor pair indexed by the center cell's 2-bit sector
+\texttt{window[1][1][12:11]} (discarding neighbor sector bits), two asymmetric
+comparators (\texttt{centre > first} and \texttt{centre >= second}) implement
+Equation~\eqref{eq:fpga-nms-keep}, and a 2:1 multiplexer selects either
+\texttt{centre} or zero. On \texttt{nms\_\allowbreak{}en = 1}, the output register latches
+\texttt{pixel = \{5'b0, keep ? centre : 11'd0\}} alongside \texttt{p\_\allowbreak{}valid},
+\texttt{p\_\allowbreak{}sof}, and \texttt{p\_\allowbreak{}eof}.
+
+\subsubsection{Histogram}
+\label{sec:fpga-impl-hist}
+
+\texttt{thr\_\allowbreak{}histogram} accumulates a $766$-bin
+histogram ($N_{\text{bins}} = 766$, $20$-bit counts for up to $921\,600$ pixels)
+in a simple dual-port \texttt{READ\_\allowbreak{}FIRST} Block RAM alongside two frame
+accumulators (\texttt{total\_\allowbreak{}n}, 20-bit; \texttt{total\_\allowbreak{}s}, 30-bit).
+
+\textbf{Hazard forwarding and FSM.} A read-increment-write cycle spans two clock
+edges (Stage~0 read, Stage~1 write-back via \texttt{last\_\allowbreak{}addr} and
+\texttt{last\_\allowbreak{}valid}). When consecutive accepted beats hit the same bin
+(\texttt{hit\_\allowbreak{}wr = (cur\_\allowbreak{}stage == COUNT) \&\& pix\_\allowbreak{}valid \&\& last\_\allowbreak{}valid \&\&
+(pix\_\allowbreak{}bin == last\_\allowbreak{}addr)}), the read port is skipped
+(\texttt{read\_\allowbreak{}enable = pix\_\allowbreak{}valid \&\& !hit\_\allowbreak{}wr}) and \texttt{fwd\_\allowbreak{}data}
+supplies the incremented count to the next cycle, sustaining one pixel per clock.
+A four-state FSM sequences operation:
+\begin{itemize}
+    \item \textsc{Init}: Zeroes all $766$ bins after reset
+    (\texttt{hist\_\allowbreak{}ready = 0}).
+    \item \textsc{Count}: Asserts \texttt{hist\_\allowbreak{}ready = 1}, updates the BRAM and
+    frame accumulators on \texttt{pix\_\allowbreak{}valid}, and exits on
+    \texttt{pix\_\allowbreak{}valid \&\& pix\_\allowbreak{}eof}.
+    \item \textsc{Drain}: Writes back the final pixel in one cycle and asserts
+    the 1-cycle \texttt{scan\_\allowbreak{}start} pulse.
+    \item \textsc{Scan}: Streams \texttt{bin\_\allowbreak{}idx} ($0\text{--}765$) and
+    \texttt{bin\_\allowbreak{}cnt} to \texttt{thr\_\allowbreak{}otsu} under \texttt{bin\_\allowbreak{}valid}/\texttt{scan\_\allowbreak{}ready},
+    simultaneously writing zero to each read address so subsequent frames need
+    no clear pass; on the final handshake (\texttt{bin\_\allowbreak{}last}), \texttt{total\_\allowbreak{}n}
+    and \texttt{total\_\allowbreak{}s} reset to zero and the FSM returns to \textsc{Count}.
+\end{itemize}
+
+\subsubsection{Threshold Search}
+\label{sec:fpga-impl-otsu}
+
+\texttt{thr\_\allowbreak{}otsu} (Figure~\ref{fig:fpga-otsu-arch}) evaluates
+Equation~\eqref{eq:fpga-otsu-obj} without division by cross-multiplying
+numerator and denominator against the incumbent best using strict inequality
+(\texttt{lhs > rhs}, keeping the earliest bin on ties).
+
+\textbf{Datapath and chunked multipliers.} A pipelined DSP multiplier
+(\texttt{MREG}/\texttt{PREG}) computes the 30-bit weighted bin term
+\texttt{cur\_\allowbreak{}t * cur\_\allowbreak{}cnt}, while three parallel \texttt{mul\_\allowbreak{}chunk} instances
+handle all wide products. Each \texttt{mul\_\allowbreak{}chunk} uses a single DSP48E2
+($24 \times 16$-bit chunks, up to $96 \times 48 \to 144$~bits) followed by a
+two-stage Horner accumulator without a barrel shifter, completing a
+$(n_a{+}1) \times (n_b{+}1)$-chunk product in $(n_a{+}1)(n_b{+}1) + 5$ cycles.
+Operand multiplexers reuse the three units across three phases: $S \cdot N_0$,
+$N \cdot S_0$, and $N_0 \cdot N_1$ ($1 \times 2$ chunks in parallel),
+$d^2 = (p_1 - p_2)^2$ ($2 \times 3$ chunks on \texttt{u\_\allowbreak{}mul0}, 96-bit
+\texttt{num}), and cross-multiplication \texttt{num * best\_\allowbreak{}den} vs.\
+\texttt{best\_\allowbreak{}num * den} ($4 \times 3$ chunks on \texttt{u\_\allowbreak{}mul0}/\texttt{u\_\allowbreak{}mul1},
+134-bit \texttt{lhs}/\texttt{rhs}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/thr_otsu_arch.png}
+    \caption{Threshold search datapath.}
+    \label{fig:fpga-otsu-arch}
+\end{figure}
+
+\textbf{Control FSM.} The 11-state FSM latches
+\texttt{total\_\allowbreak{}n} and \texttt{total\_\allowbreak{}s} on \texttt{scan\_\allowbreak{}start}, registers
+\texttt{bin\_\allowbreak{}idx} and \texttt{bin\_\allowbreak{}cnt} in \textsc{Fetch} to break the BRAM
+read path, and skips non-candidate bins in \textsc{Check} whenever
+\texttt{cur\_\allowbreak{}cnt}, \texttt{n0\_\allowbreak{}next}, or \texttt{n1\_\allowbreak{}next} is zero. Valid
+candidates advance through \textsc{Mul\_S0}, \textsc{Acc\_S0},
+\textsc{P1\_P2\_Den}, \textsc{Sub\_D}, and \textsc{Calc\_Num}; the first valid
+bin initializes \texttt{best\_\allowbreak{}*} directly, while subsequent candidates proceed
+through \textsc{Calc\_Cmp} and \textsc{Cmp\_Upd}. On \texttt{bin\_\allowbreak{}last}
+(bin~$765$, where $N_1 = 0$), \textsc{Done} publishes
+\texttt{t\_high\_next <= \{best\_t, 1'b0\}} if a candidate was found, or retains
+the previous threshold (\texttt{T\_\allowbreak{}INIT} after reset) on flat frames.
+
+\textbf{Timing and handover.} In steady state, the suppression branch sustains one pixel per
+cycle with three cycles of latency ($1$ in \texttt{window}, $1$ in
+\texttt{nms\_\allowbreak{}core}, $1$ in \texttt{u\_\allowbreak{}skid\_\allowbreak{}out}); downstream backpressure
+deasserts \texttt{nms\_\allowbreak{}en}, \texttt{fc\_\allowbreak{}ready}, \texttt{s\_\allowbreak{}axis\_\allowbreak{}tready}, and
+\texttt{pix\_\allowbreak{}valid} together. At each frame boundary, \texttt{hist\_\allowbreak{}ready} drops during
+\textsc{Drain} and \textsc{Scan}, stalling input for $1514 + 39n$ cycles over
+$n \in [1, 765]$ candidate bins ($1532$ cycles for $n = 0$, plus one BRAM read
+cycle before bin~$0$). This caps inter-frame overhead at $31\,349$ cycles
+($3.4$~percent of a $921\,600$-pixel frame, or $\approx 125~\mu\mathrm{s}$ at
+$250$~MHz) and guarantees a constant \texttt{t\_\allowbreak{}high\_\allowbreak{}next} across all pixels of
+frame $k+1$.
+
+\subsection{Double Threshold and Hysteresis IP}
+\label{sec:fpga-impl-hys}
+
+\texttt{hys\_\allowbreak{}wrapper} (parameters \texttt{W} $= 1280$, \texttt{T\_\allowbreak{}INIT} $= 150$,
+\texttt{SKIP\_\allowbreak{}FRAMES} $= 2$) realizes the double-threshold classification and
+single-pass hysteresis of Section~\ref{sec:fpga-hys}. The 11-bit threshold on
+\texttt{s\_\allowbreak{}axis\_\allowbreak{}tuser[11:1]} is consumed internally, leaving 1-bit
+\texttt{m\_\allowbreak{}axis\_\allowbreak{}tuser} (\texttt{SOF}), while \texttt{hys\_\allowbreak{}err} exposes
+\texttt{frame\_\allowbreak{}ctrl}'s sticky error flag.
+
+\textbf{Top-level assembly.} Figure~\ref{fig:fpga-hys-wrap} shows the four
+submodules: \texttt{hys\_\allowbreak{}double\_\allowbreak{}thr}, \texttt{frame\_\allowbreak{}ctrl} (\texttt{DATA\_\allowbreak{}W}
+$= 2$), \texttt{hys\_\allowbreak{}core}, and a 1-byte \texttt{u\_\allowbreak{}skid\_\allowbreak{}out} ($u = 1$; no
+input skid buffer is needed because upstream NMS presents a registered output).
+Unlike Sobel and NMS, this IP omits the shared \texttt{line\_\allowbreak{}buffer} and
+\texttt{window} because hysteresis requires asymmetric feedback row buffers
+inside \texttt{hys\_\allowbreak{}core}. A single enable
+(\texttt{hys\_\allowbreak{}en = !p\_\allowbreak{}valid | p\_\allowbreak{}ready}) gates \texttt{frame\_\allowbreak{}ctrl} and the
+output registers of \texttt{hys\_\allowbreak{}core}, while \texttt{frame\_\allowbreak{}ctrl} propagates
+backpressure combinationally through \texttt{hys\_\allowbreak{}double\_\allowbreak{}thr}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hys_wrapper_arch.png}
+    \caption{Hysteresis IP architecture.}
+    \label{fig:fpga-hys-wrap}
+\end{figure}
+
+\subsubsection{Double Threshold Front-End}
+\label{sec:fpga-impl-dt}
+
+\texttt{hys\_\allowbreak{}double\_\allowbreak{}thr} is a zero-latency combinational classifier placed
+ahead of \texttt{frame\_\allowbreak{}ctrl} so downstream storage carries 2-bit labels
+(\texttt{2'b10} strong, \texttt{2'b01} weak, \texttt{2'b00} non-edge) rather
+than 11-bit magnitudes; handshakes (\texttt{valid}, \texttt{ready},
+\texttt{last}) pass straight through.
+
+A saturating counter \texttt{sof\_\allowbreak{}cnt} counts accepted \texttt{SOF} beats
+(\texttt{s\_\allowbreak{}valid \&\& s\_\allowbreak{}ready \&\& sof\_\allowbreak{}in}) and holds \texttt{t\_\allowbreak{}high\_\allowbreak{}reg}
+at \texttt{T\_\allowbreak{}INIT} for the first \texttt{SKIP\_\allowbreak{}FRAMES} frames after reset.
+Once \texttt{use\_\allowbreak{}input = (sof\_\allowbreak{}cnt == SKIP\_\allowbreak{}VAL)} asserts, each \texttt{SOF}
+beat latches \texttt{t\_\allowbreak{}high\_\allowbreak{}in} into \texttt{t\_\allowbreak{}high\_\allowbreak{}reg} while a
+multiplexer bypasses \texttt{t\_\allowbreak{}high\_\allowbreak{}in} directly on that beat so pixel
+$(0, 0)$ uses the new threshold immediately. The low threshold is wired as a
+1-bit right shift (\texttt{t\_low = \{1'b0, t\_high[10:1]\}};
+Equation~\eqref{eq:fpga-hys-tlow}), and strict inequality ($>$) ensures zero
+magnitude always classifies as \texttt{2'b00} even when \texttt{t\_\allowbreak{}high = 0}.
+
+\subsubsection{Hysteresis Core}
+\label{sec:fpga-impl-hys-core}
+
+\texttt{hys\_\allowbreak{}core} (Figure~\ref{fig:fpga-hys-core}) integrates two custom Block
+RAMs, a $3 \times 3$ shift window with causal feedback, zero-border masking,
+and a 1-stage output register. With \texttt{wr\_\allowbreak{}col} $= x$ on row $r + 1$, the
+window centers at \texttt{center\_\allowbreak{}col} $= (x - 1) \bmod W$ on row $r$.
+
+\textbf{Feedback row buffers and shift window.} On each \texttt{push\_\allowbreak{}en = 1}:
+\begin{itemize}
+    \item \textbf{Dual Block RAMs:} \texttt{top\_\allowbreak{}buf} ($W \times 1$~bit)
+    stores finalized decisions of row $r$ at \texttt{center\_\allowbreak{}col} when
+    \texttt{win\_\allowbreak{}valid = 1} and reads row $r - 1$ at \texttt{rd\_\allowbreak{}col}
+    ($(x + 1) \bmod W$); \texttt{mid\_\allowbreak{}buf} ($W \times 2$~bits) writes raw
+    \texttt{push\_\allowbreak{}data} at \texttt{wr\_\allowbreak{}col} and reads row $r$ at
+    \texttt{rd\_\allowbreak{}col}. An elaboration-time \texttt{\$error} guard enforces
+    $W \ge 3$ so \texttt{rd\_\allowbreak{}col} and \texttt{center\_\allowbreak{}col} never collide on
+    \texttt{top\_\allowbreak{}buf}.
+    \item \textbf{Causal shift and decision:} Shift registers advance the three
+    1-bit finalized top cells (\texttt{top\_\allowbreak{}r} $\to$ \texttt{top\_\allowbreak{}c} $\to$
+    \texttt{top\_\allowbreak{}l}), the 2-bit middle cells (\texttt{mid\_\allowbreak{}r} $\to$
+    \texttt{mid\_\allowbreak{}c}), and the 2-bit bottom cells (\texttt{push\_\allowbreak{}data} $\to$
+    \texttt{bot\_\allowbreak{}c} $\to$ \texttt{bot\_\allowbreak{}l}), while \texttt{mid\_\allowbreak{}l} latches
+    \texttt{center\_\allowbreak{}strong} directly when \texttt{win\_\allowbreak{}valid = 1}.
+    Combinational zero-border masking driven by \texttt{win\_\allowbreak{}top/bot/left/right}
+    clears out-of-frame neighbors, and an 8-input \textsc{or}
+    (\texttt{has\_\allowbreak{}strong\_\allowbreak{}nb}) combines the four 1-bit causal flags with
+    bit~\texttt{[1]} of the four raw non-causal cells (Equation~\eqref{eq:fpga-hys-win}):
+    \begin{center}
+        \small\texttt{center\_\allowbreak{}strong = (mid\_\allowbreak{}c == 2'b10) || ((mid\_\allowbreak{}c == 2'b01) \&\& has\_\allowbreak{}strong\_\allowbreak{}nb)}
+    \end{center}
+    The decision feeds \texttt{top\_\allowbreak{}buf}, \texttt{mid\_\allowbreak{}l}, and the output
+    register (\texttt{pixel <= \{7'b0, center\_strong\}}) on the same clock
+    edge.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hys_core_arch.png}
+    \caption{Hysteresis core architecture.}
+    \label{fig:fpga-hys-core}
+\end{figure}
+
+\textbf{Timing.} After priming ($W + 1$ pushes in \texttt{frame\_\allowbreak{}ctrl}), the IP
+sustains one pixel per clock within a frame (plus $W + 1$ flushing pushes per
+frame) with two cycles of latency ($1$ in \texttt{hys\_\allowbreak{}core}, $1$ in
+\texttt{u\_\allowbreak{}skid\_\allowbreak{}out}). When
+\texttt{m\_\allowbreak{}axis\_\allowbreak{}tready} drops, \texttt{u\_\allowbreak{}skid\_\allowbreak{}out} absorbs one in-flight
+beat, stalling \texttt{hys\_\allowbreak{}en}, \texttt{push\_\allowbreak{}en}, and \texttt{s\_\allowbreak{}axis\_\allowbreak{}tready}
+one cycle later.
+
+\subsection{Hough IP}
+\label{sec:fpga-impl-hough}
+
+\texttt{hough\_\allowbreak{}wrapper} instantiates \texttt{hough\_\allowbreak{}core} (parameters
+\texttt{W} $= 1280$, \texttt{H} $= 720$, \texttt{FIFO\_\allowbreak{}DEPTH} $= 512$) to
+realize the centered Hough transform, $5 \times 5$ peak detection, and Top-$16$
+ranking of Section~\ref{sec:fpga-hough}. It terminates the PL stream without
+reusing blocks from Section~\ref{sec:fpga-shared}: ports are an 8-bit \texttt{s\_\allowbreak{}axis} using only
+\texttt{tdata[0]}, a 7-bit/32-bit AXI4-Lite slave \texttt{s\_\allowbreak{}axi}, a level
+interrupt \texttt{irq}, and no \texttt{m\_\allowbreak{}axis}. Shared constants
+(\texttt{RHO\_\allowbreak{}OFF} $= 367$), the 29-bit packed \texttt{peak\_\allowbreak{}t} struct, and the
+180-entry 16-bit signed Q1.14 \texttt{C\_\allowbreak{}LUT}/\texttt{S\_\allowbreak{}LUT} reside in
+\texttt{hough\_\allowbreak{}pkg}.
+
+\textbf{Top-level datapath, FIFO, and voter sequencer.}
+Figure~\ref{fig:fpga-hough-wrap} shows \texttt{hough\_\allowbreak{}core}. On each accepted
+beat (\texttt{axis\_\allowbreak{}hs}), counters \texttt{x\_\allowbreak{}cnt}/\texttt{y\_\allowbreak{}cnt} track
+raster coordinates (snapped to $(0, 0)$ on \texttt{s\_\allowbreak{}axis\_\allowbreak{}tuser} and cleared
+on \texttt{s\_\allowbreak{}axis\_\allowbreak{}tlast}) and subtract $(W/2, H/2)$ into signed 11-bit
+\texttt{x\_\allowbreak{}prime} and 10-bit \texttt{y\_\allowbreak{}prime}. Shadow CSRs latch on
+\texttt{axis\_\allowbreak{}hs \&\& s\_\allowbreak{}axis\_\allowbreak{}tuser}: \texttt{act\_\allowbreak{}y\_\allowbreak{}cut\_\allowbreak{}top/bot} includes
+an \texttt{SOF} bypass multiplexer (\texttt{eff\_\allowbreak{}y\_\allowbreak{}cut\_\allowbreak{}top/bot}) for pixel
+$(0, 0)$, whereas \texttt{act\_\allowbreak{}theta\_\allowbreak{}lo/hi} feeds \texttt{hough\_\allowbreak{}peak}
+directly since it is read only during \textsc{ST\_SCAN}. Qualifying edge pixels
+(\texttt{s\_\allowbreak{}axis\_\allowbreak{}tdata[0] \&\& in\_\allowbreak{}roi}) push $\{\texttt{y\_\allowbreak{}prime},\;
+\texttt{x\_\allowbreak{}prime}\}$ into \texttt{hough\_\allowbreak{}fifo} ($512 \times 21$-bit simple
+dual-port Block RAM, 1-cycle read latency).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hough_wrapper_arch.png}
+    \caption{Hough IP architecture.}
+    \label{fig:fpga-hough-wrap}
+\end{figure}
+
+To feed $45$ parallel voting lanes at four cycles per pixel with zero idle
+bubbles, the voter sequencer
+(\texttt{vote\_\allowbreak{}sub} $= 0\ldots 3$) issues \texttt{fifo\_\allowbreak{}r\_\allowbreak{}en} one cycle early
+whenever \texttt{!fifo\_\allowbreak{}empty \&\& !prefetch\_\allowbreak{}valid} and either
+\texttt{!vote\_\allowbreak{}active} or \texttt{vote\_\allowbreak{}sub} $\in \{2, 3\}$, tracking the
+1-cycle FIFO read latency with \texttt{prefetch\_\allowbreak{}valid} and
+\texttt{load\_\allowbreak{}next\_\allowbreak{}pix} before latching \texttt{cur\_\allowbreak{}vx}/\texttt{cur\_\allowbreak{}vy}.
+
+\textbf{Control FSM.} A five-state FSM
+(Table~\ref{tab:fpga-hough-fsm}) sequences initialization, voting, draining,
+peak scanning, and result publishing, governed by
+\begin{center}
+    \small
+    \texttt{s\_\allowbreak{}axis\_\allowbreak{}tready = (cur\_\allowbreak{}state == ST\_\allowbreak{}VOTE) \&\& !fifo\_\allowbreak{}full}\\
+    \texttt{drain\_\allowbreak{}complete = fifo\_\allowbreak{}empty \&\& !voter\_\allowbreak{}busy \&\& (lane\_\allowbreak{}busy\_\allowbreak{}vec == '0)}
+\end{center}
+Exiting \textsc{ST\_DRAIN} asserts \texttt{scan\_\allowbreak{}start} for one cycle;
+\textsc{ST\_DONE} pulses \texttt{frame\_\allowbreak{}done\_\allowbreak{}pulse} for one cycle to publish
+the frame results.
+
+\begin{table}[H]
+    \centering
+    \caption{State transitions of the Hough core FSM.}
+    \label{tab:fpga-hough-fsm}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X l c}
+        \toprule
+        \textbf{State} & \textbf{Condition} & \textbf{Next} & \textbf{\texttt{s\_\allowbreak{}axis\_\allowbreak{}tready}} \\
+        \midrule
+        \textsc{ST\_INIT}  & \texttt{init\_\allowbreak{}cnt == 2939} (2940-cycle parallel clear) & \textsc{ST\_VOTE}  & $0$ \\
+        \textsc{ST\_VOTE}  & \texttt{axis\_\allowbreak{}hs \&\& s\_\allowbreak{}axis\_\allowbreak{}tlast}                 & \textsc{ST\_DRAIN} & \texttt{!fifo\_\allowbreak{}full} \\
+        \textsc{ST\_DRAIN} & \texttt{drain\_\allowbreak{}complete} (pulses \texttt{scan\_\allowbreak{}start}) & \textsc{ST\_SCAN}  & $0$ \\
+        \textsc{ST\_SCAN}  & \texttt{scan\_\allowbreak{}done} from \texttt{hough\_\allowbreak{}peak}          & \textsc{ST\_DONE}  & $0$ \\
+        \textsc{ST\_DONE}  & Unconditional (1-cycle \texttt{frame\_\allowbreak{}done\_\allowbreak{}pulse})    & \textsc{ST\_VOTE}  & $0$ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsubsection{Voting Lane and Accumulator BRAM}
+\label{sec:fpga-impl-hough-lane}
+
+Forty-five parallel \texttt{hough\_\allowbreak{}lane} instances (\texttt{LANE\_\allowbreak{}ID}
+$= 0\ldots 44$) each handle four angles
+$\theta = 4 \cdot \texttt{LANE\_\allowbreak{}ID} + \texttt{sub}$ ($\texttt{sub} = 0\ldots 3$)
+using two DSP48E2 slices and one $2\,940 \times 11$-bit simple dual-port
+\texttt{READ\_\allowbreak{}FIRST} Block RAM (\texttt{acc\_\allowbreak{}bank}, partitioned into four
+735-bin regions). Figure~\ref{fig:fpga-hough-lane} shows the six-stage voting
+pipeline; its valid bits (\texttt{v1a\_\allowbreak{}valid}--\texttt{v4\_\allowbreak{}valid}) OR into
+\texttt{lane\_\allowbreak{}busy}:
+\begin{itemize}
+    \item \textbf{V1a--V1 (DSP MAC):} 4:1 multiplexers select lane-local Q1.14
+    constants \texttt{C0..C3}/\texttt{S0..S3} (\texttt{V1a}), multiply into
+    27-bit signed \texttt{v1b\_\allowbreak{}px}/\texttt{v1b\_\allowbreak{}py} (\texttt{V1b}), and sum
+    into \texttt{v1\_\allowbreak{}rho\_\allowbreak{}fx} (\texttt{V1}) alongside a parallel
+    \texttt{vote\_\allowbreak{}sub} pipeline.
+    \item \textbf{V2 (quantize and read issue):} Computes
+    $\texttt{rho\_\allowbreak{}addr} = ((\texttt{v1\_\allowbreak{}rho\_\allowbreak{}fx} + 2^{14}) \ggg 15) + 367$,
+    adds the muxed base $\texttt{v1\_\allowbreak{}sub} \times 735 \in \{0, 735, 1470, 2205\}$
+    into \texttt{v2\_\allowbreak{}addr}, and issues the \texttt{acc\_\allowbreak{}bank} read on
+    \texttt{v2\_\allowbreak{}valid}.
+    \item \textbf{V3--V4 (BRAM read and saturating write-back):} \texttt{V3}
+    absorbs the 1-cycle BRAM latency; \texttt{V4} registers \texttt{rd\_\allowbreak{}data}
+    into \texttt{rd\_\allowbreak{}data\_\allowbreak{}q}, increments with saturation at $2\,047$, and
+    writes back to \texttt{acc\_\allowbreak{}bank[v4\_\allowbreak{}addr]} on \texttt{v4\_\allowbreak{}valid}.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hough_lane_arch.png}
+    \caption{Hough voting lane architecture.}
+    \label{fig:fpga-hough-lane}
+\end{figure}
+
+Because the four sub-cycles of each pixel target disjoint 735-entry regions,
+consecutive updates to the same address are at least four cycles apart versus
+the two-cycle \texttt{V2}--\texttt{V4} read-to-write span, eliminating
+forwarding logic. The port multiplexer \texttt{bram\_\allowbreak{}port\_\allowbreak{}mux} enforces
+priority $\texttt{init} > \texttt{scan} > \texttt{vote}$: \textsc{ST\_INIT}
+clears all $45$ banks in parallel over $2\,940$ cycles, while \textsc{ST\_SCAN}
+reads \texttt{scan\_\allowbreak{}addr} and writes zero in the same cycle so no inter-frame
+clear pass is needed.
+
+\subsubsection{Peak Detector and Top-16 Sorter}
+\label{sec:fpga-impl-hough-peak}
+
+\texttt{hough\_\allowbreak{}peak} sweeps
+$182 \times 737 = 134\,134$ addresses (including two trailing zero-pad rows and
+columns) across a five-stage pipeline backed by a $735 \times 44$-bit simple
+dual-port Block RAM line buffer (\texttt{lb\_\allowbreak{}mem}, packing four 11-bit rows):
+\begin{itemize}
+    \item \textbf{S0 (address generation):} Multiplier-free counters step
+    \texttt{rd\_\allowbreak{}row}, \texttt{rd\_\allowbreak{}col}, \texttt{rd\_\allowbreak{}lane}, \texttt{rd\_\allowbreak{}sub},
+    and \texttt{rd\_\allowbreak{}bank\_\allowbreak{}addr}, gating real columns (\texttt{real\_\allowbreak{}col}:
+    $\texttt{rd\_\allowbreak{}col} < 735$) and real accumulator cells (\texttt{real\_\allowbreak{}acc}:
+    \texttt{real\_\allowbreak{}col} and $\texttt{rd\_\allowbreak{}row} < 180$), and asserting
+    \texttt{s0\_\allowbreak{}last} at $(181, 736)$.
+    \item \textbf{S1--S2 (BRAM wait, 45:1 mux, and line-buffer update):}
+    \texttt{S1} absorbs the 1-cycle BRAM read latency; \texttt{S2} registers
+    the zero-masked 45:1 lane multiplexer output (\texttt{s2\_\allowbreak{}in}) and
+    \texttt{lb\_\allowbreak{}rdata} (\texttt{s2\_\allowbreak{}lb}). \texttt{build\_\allowbreak{}col\_\allowbreak{}vec} masks
+    pre-frame rows ($\texttt{s2\_\allowbreak{}row} < 4, 3, 2, 1$) and writes
+    $\{\texttt{col\_\allowbreak{}vec}[1\ldots 4]\}$ back to \texttt{lb\_\allowbreak{}mem[s2\_\allowbreak{}col]} on
+    \texttt{s2\_\allowbreak{}valid \&\& s2\_\allowbreak{}real\_\allowbreak{}col} (two columns behind \texttt{rd\_\allowbreak{}col},
+    avoiding collisions).
+    \item \textbf{S3 ($5 \times 5$ window and filters):} Shifts
+    \texttt{col\_\allowbreak{}vec[0:4]} into register array \texttt{w[0:4][0:4]} (trailing
+    zeros flush left borders without border multiplexers), computes
+    $(\texttt{w\_\allowbreak{}theta}, \texttt{w\_\allowbreak{}rho}) = (\texttt{s2\_\allowbreak{}row} - 2,\;
+    \texttt{s2\_\allowbreak{}col} - 2)$, and asserts \texttt{cand\_\allowbreak{}hit} when
+    \texttt{w[2][2]} passes the asymmetric $5 \times 5$ test ($>$ on $12$
+    earlier cells, $\ge$ on $12$ later cells), exceeds $60$ votes, and falls
+    outside $[\texttt{theta\_\allowbreak{}skip\_\allowbreak{}lo}, \texttt{theta\_\allowbreak{}skip\_\allowbreak{}hi}]$.
+    \item \textbf{S4 (two-layer Top-$16$ sorter):} Layer~1 latches
+    \texttt{s4\_\allowbreak{}cand} on \texttt{cand\_\allowbreak{}hit}; $16$ parallel strict comparators
+    (\texttt{gt\_\allowbreak{}slot[i]}) then insert and shift into Layer~2
+    (\texttt{top\_\allowbreak{}peaks[0:15]}, cleared on \texttt{scan\_\allowbreak{}start}) while
+    \texttt{scan\_\allowbreak{}done} registers \texttt{s4\_\allowbreak{}last}. Combinational
+    \texttt{calc\_\allowbreak{}n\_\allowbreak{}valid} counts slots with $\texttt{votes} > 60$ and
+    $(\texttt{votes} \ll 2) \ge \texttt{top\_\allowbreak{}peaks[0].votes}$.
+\end{itemize}
+
+\subsubsection{AXI4-Lite Control Interface}
+\label{sec:fpga-impl-hough-axil}
+
+\texttt{hough\_\allowbreak{}axil}~\cite{ihi0022} uses independent
+\texttt{aw\_\allowbreak{}captured}/\texttt{w\_\allowbreak{}captured} flags to accept write address and
+data in any order, applies \texttt{s\_\allowbreak{}axi\_\allowbreak{}wstrb} to writable CSRs, registers
+\texttt{s\_\allowbreak{}axi\_\allowbreak{}rdata} (zero on reserved offsets), and always returns
+\texttt{OKAY} (\texttt{2'b00}).
+
+Table~\ref{tab:fpga-hough-regmap} lists the register map. On
+\texttt{frame\_\allowbreak{}done\_\allowbreak{}pulse}, \texttt{top\_\allowbreak{}peaks} and \texttt{top\_\allowbreak{}n\_\allowbreak{}valid}
+copy atomically into PS-visible front registers, \texttt{FRAME\_\allowbreak{}ID} increments,
+and \texttt{DONE} sets; if \texttt{DONE} is already high (even during a
+coincident \textsc{W1C} clear), \texttt{DONE} stays high and \texttt{OVERRUN}
+latches. Read-only \texttt{BUSY} mirrors \texttt{core\_\allowbreak{}busy} (high whenever the
+core is outside \textsc{ST\_VOTE} or still processing in-frame/FIFO/lane data),
+and \texttt{irq = IE \&\& DONE} (the PS currently polls \texttt{STATUS}).
+
+\begin{table}[H]
+    \centering
+    \caption{Register map of \texttt{hough\_\allowbreak{}axil} (128-byte address space).}
+    \label{tab:fpga-hough-regmap}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l c >{\raggedright\arraybackslash}X l}
+        \toprule
+        \textbf{Offset} & \textbf{Name} & \textbf{Access} & \textbf{Bit fields} & \textbf{Reset} \\
+        \midrule
+        \texttt{0x00} & \texttt{CTRL}            & RW    & \texttt{[0]} \texttt{IE} (interrupt enable) & \texttt{0} \\
+        \texttt{0x04} & \texttt{STATUS}          & R/W1C & \texttt{[0]} \texttt{DONE} (W1C), \texttt{[1]} \texttt{OVERRUN} (W1C), \texttt{[2]} \texttt{BUSY} (RO) & \texttt{0} \\
+        \texttt{0x08} & \texttt{FRAME\_\allowbreak{}ID}       & RO    & \texttt{[31:0]} completed frame counter & \texttt{0} \\
+        \texttt{0x0C} & \texttt{N\_\allowbreak{}VALID}        & RO    & \texttt{[4:0]} valid peak count & \texttt{0} \\
+        \texttt{0x10} & \texttt{Y\_\allowbreak{}CUT\_\allowbreak{}TOP}     & RW    & \texttt{[9:0]} upper ROI row bound & \texttt{0} \\
+        \texttt{0x14} & \texttt{Y\_\allowbreak{}CUT\_\allowbreak{}BOT}     & RW    & \texttt{[9:0]} lower ROI row bound & \texttt{H - 1} \\
+        \texttt{0x18} & \texttt{THETA\_\allowbreak{}SKIP\_\allowbreak{}LO} & RW    & \texttt{[7:0]} skip-band lower angle & \texttt{1} \\
+        \texttt{0x1C} & \texttt{THETA\_\allowbreak{}SKIP\_\allowbreak{}HI} & RW    & \texttt{[7:0]} skip-band upper angle & \texttt{0} \\
+        \texttt{0x20--0x3C} & Reserved           & RO    & Reads as \texttt{0} & --- \\
+        \texttt{0x40 + 4i} & \texttt{PEAK[i]} ($i = 0\ldots 15$) & RO & \texttt{[7:0]} \texttt{theta}, \texttt{[17:8]} \texttt{rho\_\allowbreak{}addr}, \texttt{[28:18]} \texttt{votes} & \texttt{0} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{System Integration on the KV260}
+\label{sec:fpga-integration}
+
+The five IP cores of Sections~\ref{sec:fpga-impl-gray}--\ref{sec:fpga-impl-hough}
+were assembled as Verilog module references into one Vivado block design,
+\texttt{hough\_\allowbreak{}loopback}, linking the PL pipeline to the PS and DDR4
+(Figure~\ref{fig:fpga-soc-bd}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/soc_block_design.png}
+    \caption{Block design of the lane detection system.}
+    \label{fig:fpga-soc-bd}
+\end{figure}
+
+\textbf{Data and control paths.} An AXI DMA (\texttt{axi\_\allowbreak{}dma\_\allowbreak{}0}) in simple
+mode (no scatter-gather; 22-bit buffer length register admitting up to
+$2^{22} - 1$~bytes for one $1280 \times 720 \times 4$-byte frame) transfers one
+frame per transaction through \texttt{smartconnect\_\allowbreak{}data} and
+\texttt{S\_\allowbreak{}AXI\_\allowbreak{}HP0\_\allowbreak{}FPD}. The MM2S channel feeds \texttt{gray\_\allowbreak{}converter\_\allowbreak{}0}
+$\to$ \texttt{sobel\_\allowbreak{}wrapper\_\allowbreak{}0} $\to$ \texttt{nms\_\allowbreak{}wrapper\_\allowbreak{}0} $\to$
+\texttt{hys\_\allowbreak{}wrapper\_\allowbreak{}0} using the widths of Section~\ref{sec:fpga-data-conv}.
+An AXI4-Stream Broadcaster (\texttt{axis\_\allowbreak{}broadcaster\_\allowbreak{}0}) duplicates the
+binary edge stream to \texttt{hough\_\allowbreak{}wrapper\_\allowbreak{}0} (\texttt{M00}) and back to DDR
+via S2MM (\texttt{M01}) for golden-model comparison; because the broadcaster
+stalls until both sinks are ready, S2MM must be armed before MM2S starts
+(Section~\ref{sec:fpga-ps-sw}). On the control path, \texttt{M\_\allowbreak{}AXI\_\allowbreak{}HPM0\_\allowbreak{}FPD}
+drives \texttt{axi\_\allowbreak{}dma\_\allowbreak{}0} and \texttt{hough\_\allowbreak{}wrapper\_\allowbreak{}0/s\_\allowbreak{}axi} (4~KB
+aperture, low 7~bits decoded) through \texttt{smartconnect\_\allowbreak{}ctrl}
+(Table~\ref{tab:fpga-addr-map}). The \texttt{irq} and \texttt{*\_\allowbreak{}err} wrapper
+ports were left unconnected, and the PS polls \texttt{STATUS}.
+
+\begin{table}[H]
+    \centering
+    \caption{Address map of the block design.}
+    \label{tab:fpga-addr-map}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Master} & \textbf{Slave} & \textbf{Base address} & \textbf{Range} \\
+        \midrule
+        PS (\texttt{M\_\allowbreak{}AXI\_\allowbreak{}HPM0\_\allowbreak{}FPD}) & \texttt{axi\_\allowbreak{}dma\_\allowbreak{}0/S\_\allowbreak{}AXI\_\allowbreak{}LITE}   & \texttt{0xA000\_\allowbreak{}0000} & 64~KB \\
+        PS (\texttt{M\_\allowbreak{}AXI\_\allowbreak{}HPM0\_\allowbreak{}FPD}) & \texttt{hough\_\allowbreak{}wrapper\_\allowbreak{}0/s\_\allowbreak{}axi}   & \texttt{0xA001\_\allowbreak{}0000} & 4~KB \\
+        DMA (MM2S, S2MM)               & DDR, low window                     & \texttt{0x0000\_\allowbreak{}0000} & 2~GB \\
+        DMA (MM2S, S2MM)               & DDR, high window                    & \texttt{0x8\_\allowbreak{}0000\_\allowbreak{}0000} & 32~GB \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Clock, reset, and incremental build.} The entire PL ran in a single
+clock domain (\texttt{pl\_\allowbreak{}clk0} at $250$~MHz, no CDC), with
+\texttt{proc\_\allowbreak{}sys\_\allowbreak{}reset\_\allowbreak{}0} deriving the synchronized active-low
+\texttt{peripheral\_\allowbreak{}aresetn} for all cores. Integration proceeded through six
+standalone bitstreams (Table~\ref{tab:fpga-bd-milestones}), adding one IP per
+milestone so any on-board mismatch could be bisected directly.
+
+\begin{table}[H]
+    \centering
+    \caption{Integration milestones.}
+    \label{tab:fpga-bd-milestones}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Block design} & \textbf{Last core in the chain} & \textbf{Written back by S2MM} \\
+        \midrule
+        \texttt{dma\_\allowbreak{}loopback}   & none (MM2S to S2MM)   & Input words, 4~bytes per pixel \\
+        \texttt{gray\_\allowbreak{}loopback}  & Grayscale             & Intensity, 1~byte per pixel \\
+        \texttt{sobel\_\allowbreak{}loopback} & Sobel                 & Sobel word, 2~bytes per pixel \\
+        \texttt{nms\_\allowbreak{}loopback}   & NMS and Otsu          & Thinned magnitude, 2~bytes per pixel \\
+        \texttt{hys\_\allowbreak{}loopback}   & Hysteresis            & Edge flag, 1~byte per pixel \\
+        \texttt{hough\_\allowbreak{}loopback} & Hough                 & Edge flag, 1~byte per pixel; peaks over AXI4-Lite \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{PS-Side Software}
+\label{sec:fpga-ps-sw}
+
+Python software running on the Cortex-A53 under Kria-PYNQ (Ubuntu) loads the
+overlay, drives frames through the PL, reads Hough peaks via PYNQ memory-mapped
+I/O (no custom kernel driver), and executes post-processing
+(Figure~\ref{fig:fpga-ps-seq}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/ps_frame_sequence.png}
+    \caption{Per-frame interaction between the PS and the PL.}
+    \label{fig:fpga-ps-seq}
+\end{figure}
+
+\textbf{Overlay setup.} Before loading the bitstream and hardware handoff
+(\texttt{.hwh}), the loader strips an unmapped \texttt{M00\_\allowbreak{}AXIS}
+\texttt{TUSER} entry emitted by Vivado for the broadcaster. After loading the
+overlay, it explicitly reconfigures and reads back \texttt{pl\_\allowbreak{}clk0} at
+$250$~MHz to override the mismatched PLL setting in the \texttt{.hwh}.
+Physically contiguous input and output DMA buffers are then allocated once.
+
+\textbf{Per-frame sequence.} For each frame, the software:
+\begin{enumerate}
+    \item packs the BGR frame into $\{\texttt{pad}, R, B, G\}$ words
+    (Section~\ref{sec:fpga-impl-gray}) in the input buffer;
+    \item writes the four Hough shadow CSRs
+    (Table~\ref{tab:fpga-hough-regmap}), latched at the next \texttt{SOF};
+    \item arms S2MM with the output buffer, then starts MM2S with the input
+    buffer;
+    \item polls \texttt{STATUS} until \texttt{DONE} asserts;
+    \item reads \texttt{FRAME\_\allowbreak{}ID}, \texttt{N\_\allowbreak{}VALID}, and \texttt{PEAK[0..15]},
+    then re-reads \texttt{FRAME\_\allowbreak{}ID} to verify no concurrent publish overwrote
+    the front registers;
+    \item writes~1 to clear \texttt{DONE} (\textsc{W1C}) and passes the valid
+    peaks to post-processing.
+\end{enumerate}
+
+\textbf{Lane post-processing.} A single NumPy module (\texttt{lane\_\allowbreak{}post.py})
+implements Section~\ref{sec:fpga-post}: \texttt{decode\_\allowbreak{}peaks} unpacks and
+filters \texttt{PEAK} words, \texttt{cluster\_\allowbreak{}lines} merges near-duplicates,
+\texttt{detect\_\allowbreak{}ego\_\allowbreak{}lane} extracts the boundary pair and five lane metrics,
+and \texttt{LaneTracker} applies temporal filtering on video streams. Keeping
+all tunable parameters in CSRs or Python avoids bitstream rebuilds when
+re-calibrating for another camera.
+
+\subsection{Verification}
+\label{sec:fpga-verif}
+
+Every core was verified bit for bit against independent NumPy golden models
+derived from Section~\ref{sec:fpga-pipeline} and this chapter's fixed-point
+rules (shift-based $\tan 22.5^{\circ}$, $Q1.14$ LUTs); chained across frames,
+the golden models also reproduced the one-frame Otsu delay, warm-up thresholds,
+and \texttt{SOF}-latched Hough registers. In simulation, SystemVerilog testbenches
+streamed back-to-back $1280 \times 720$ BDD100K frames with randomized
+\texttt{tvalid} gaps and \texttt{tready} backpressure and compared captured
+outputs bit for bit in \texttt{xsim} and Verilator. On the KV260, the six
+milestones of Table~\ref{tab:fpga-bd-milestones} were loaded sequentially to
+compare S2MM buffers against expected data, and long image sequences were then
+run on \texttt{hough\_\allowbreak{}loopback} under a single overlay load, verifying both
+edge-pixel counts and Hough registers per frame. Table~\ref{tab:fpga-verif-levels}
+summarizes the four verification levels; checked frame counts are reported in
+Section~\ref{sec:fpga-res-correct}.
+
+\begin{table}[H]
+    \centering
+    \caption{Verification levels.}
+    \label{tab:fpga-verif-levels}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X l}
+        \toprule
+        \textbf{Level} & \textbf{Scope} & \textbf{Input} & \textbf{Tool} \\
+        \midrule
+        Block      & \texttt{skid\_\allowbreak{}buffer}                                   & Random beats, random handshake                     & xsim \\
+        IP         & Each core and the chain grayscale to NMS                & BDD100K frames; small-$W$ frames; random handshake & xsim, Verilator \\
+        Milestone  & The six block designs                                   & Still images, black frame, reset configuration     & KV260, PYNQ \\
+        Sequence   & \texttt{hough\_\allowbreak{}loopback}                                & Long image sequences, overlay loaded once          & KV260, PYNQ \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{Evaluation Setup}
+\label{sec:fpga-res-setup}
+
+\textbf{Platform and configuration.} All bitstreams were synthesized and
+implemented with the tools in Table~\ref{tab:tab4_1}, and all on-board measurements ran on a Kria
+KV260 under Ubuntu 22.04.5: lane-pipeline measurements on
+the three subsets used the \texttt{hough\_\allowbreak{}\allowbreak loopback} bitstream at $250$~MHz
+(Section~\ref{sec:fpga-integration}), milestone checks used the six incremental
+bitstreams. Across all frames, Hough
+voting was restricted to rows $380\text{--}699$ (\texttt{Y\_\allowbreak{}CUT\_\allowbreak{}TOP},
+\texttt{Y\_\allowbreak{}CUT\_\allowbreak{}BOT}) and skipped $\theta \in [70^{\circ}, 110^{\circ}]$
+(\texttt{THETA\_\allowbreak{}SKIP\_\allowbreak{}LO}, \texttt{THETA\_\allowbreak{}SKIP\_\allowbreak{}HI}); PS post-processing
+(Section~\ref{sec:fpga-post}) used $y_{\text{top}} = 450$,
+$y_{\text{bot}} = 719$, $(\lambda_c, \lambda_w, \lambda_v) = (0.5, 1.0, 0.15)$,
+$(\lambda_1, \lambda_2, \lambda_3) = (0.4, 0.3, 0.3)$, and
+$\kappa \in [0.1, 1.0]$.
+
+\textbf{Dataset and test subsets.} All frames were drawn from one source
+dataset, BDD100K ($1280 \times 720$, Section~\ref{sec:data_preparation}),
+and grouped into three subsets plus a $100$-frame slice of Labeled-408
+(Table~\ref{tab:fpga-res-datasets}). Shadow-1000 consists of daytime BDD100K
+frames (whole-frame mean gray $\ge 80$, $\ge 15\%$ road coverage in rows
+$400\text{--}599$ from PC FP32 FSNet), grouped by the share of road pixels
+darker than $0.6\times$ their median intensity into normal ($< 5\%$), light
+($5\text{--}20\%$), and heavy ($\ge 20\%$) shadow classes; the same mean-gray
+threshold ($< 80$) defines dark frames in Labeled-408.
+
+\begin{table}[H]
+    \centering
+    \caption{BDD100K test subsets used for KV260 evaluation.}
+    \label{tab:fpga-res-datasets}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Subset} & \textbf{Frames} & \textbf{Content} & \textbf{Evaluation role} \\
+        \midrule
+        Highway-6 & 6 & Highway scenes & Milestones, PL streaming, CPU/DPU benchmarks, SOM power \\
+        Shadow-1000 & 1\,000 & Daytime road scenes (400 normal, 300 light, 300 heavy shadow) & Bit-exact batch, latency breakdown, DPU power/energy, shadows \\
+        Labeled-408 & 408 & Labeled test split (Table~\ref{tab:tab4_2}) & Lane accuracy, DPU fast path, mIoU \\
+        Labeled-408 slice & 100 & 100-frame subset of Labeled-408 (the only frames run in FP32) & FSNet INT8 vs.\ FP32 mIoU check \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Measurement methodology.} Cortex-A53 runtime was measured under two
+wait modes, reported separately to isolate Python wrapper overhead: polling
+\texttt{STATUS.\allowbreak DONE} in continuous streaming and PYNQ's
+\texttt{dma.\allowbreak wait()} in batch runs. Power was sampled from the
+on-board INA260 sensor on the $5$~V \textbf{SOM rail} (PS, PL, and DDR
+combined, not isolated PL power); because idle power drifts across board runs
+(sessions), power is compared strictly within the same session. Functional
+correctness was verified bit-for-bit against the chained golden models
+(Section~\ref{sec:fpga-verif}): milestone checks compared the full S2MM buffer
+plus \texttt{FRAME\_\allowbreak{}\allowbreak ID}, \texttt{N\_\allowbreak{}\allowbreak VALID}, and all
+$16$ \texttt{PEAK} words, whereas batch runs compared all $16$ \texttt{PEAK}
+words, \texttt{N\_\allowbreak{}\allowbreak VALID}, and the total edge-pixel count.
+
+\textbf{Baselines.} Two on-board baselines were evaluated on the KV260: a CPU
+baseline running OpenCV~4.11.0 (grayscale, Canny, and \texttt{HoughLines}) on
+the on-board Cortex-A53, evaluated on Highway-6 only due to its high runtime,
+and a DPU baseline running the team's FSNet~INT8 segmentation model
+(Section~\ref{sec:deployment_kv260}). Because FSNet outputs pixel masks
+rather than Hough lines, the RTL and DPU branches are compared at the system
+level on latency, SOM power, and lane accuracy.
+
+\subsection{Functional Verification}
+\label{sec:fpga-res-correct}
+
+Table~\ref{tab:fpga-res-bitexact} summarizes on-board bit-exact verification
+against the chained golden models across all three subsets. On Highway-6, the
+six incremental milestone bitstreams L1--L6 of
+Table~\ref{tab:fpga-bd-milestones} (DMA, grayscale, Sobel, NMS, hysteresis, and
+Hough) passed $37/37$ checks---$1$ random DMA payload check (L1), $6$ frames
+per stage across L2--L5 ($24$ checks), and $6$ edge-map plus $6$ CSR checks on
+L6 ($12$ checks). Black-frame and reset-configuration cases were covered in
+earlier integration sessions (Section~\ref{sec:fpga-verif}). The final
+\texttt{hough\_\allowbreak{}loopback} bitstream was then run under a single overlay load on
+the two long batches, matching the golden output on $1\,000/1\,000$ frames of
+Shadow-1000 and $408/408$ frames of Labeled-408 with zero overruns. Because no
+ILA was instantiated, correctness was established strictly through end-to-end
+output comparison.
+
+\begin{table}[H]
+    \centering
+    \caption{On-board bit-exact functional verification summary.}
+    \label{tab:fpga-res-bitexact}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Subset} & \textbf{Bitstream(s)} & \textbf{Verified outputs} & \textbf{Bit-exact} & \textbf{\texttt{FRAME\_\allowbreak{}ID}} & \textbf{\texttt{OVERRUN}} \\
+        \midrule
+        Highway-6\textsuperscript{*} & L1--L6 (6 stages) & Full S2MM buffer + CSRs & $37/37$ & $6$ (L6) & $0$ \\
+        Shadow-1000 & \texttt{hough\_\allowbreak{}loopback} & \texttt{PEAK[0..15]}, \texttt{N\_\allowbreak{}VALID}, edge count & $1\,000/1\,000$ & $1\,000$ & $0$ \\
+        Labeled-408 & \texttt{hough\_\allowbreak{}loopback} & \texttt{PEAK[0..15]}, \texttt{N\_\allowbreak{}VALID}, edge count & $408/408$ & N/R\textsuperscript{$\dagger$} & $0$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}L3 verified $L_1$ magnitude directly while L4--L6 verified gradient orientation indirectly. \textsuperscript{$\dagger$}Not recorded during the Labeled-408 batch run.}
+\end{table}
+
+Figures~\ref{fig:fpga-res-chain}--\ref{fig:fpga-res-panel} show the verified
+on-board outputs on a Highway-6 frame: the PL pipeline stages (L2--L6), the PS
+post-processed ego lane (Section~\ref{sec:fpga-post}), and the
+golden-versus-board edge-map comparison with an all-zero difference panel.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/results/res_chain.png}
+    \caption{PL pipeline stage outputs (L2--L6) on a Highway-6 frame.}
+    \label{fig:fpga-res-chain}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\textwidth]{graphics/results/ego_lane_board.png}
+    \caption{PS ego-lane output on the same Highway-6 frame.}
+    \label{fig:fpga-res-ego}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/results/edge_00_panel.png}
+    \caption{Golden-versus-board edge-map comparison on Highway-6.}
+    \label{fig:fpga-res-panel}
+\end{figure}
+
+\subsection{Synthesis and Implementation Results}
+\label{sec:fpga-res-util}
+
+\textbf{Post-implementation resource utilization.} Table~\ref{tab:fpga-res-util}
+reports, module by module, the resources used by the implemented
+\texttt{hough\_\allowbreak{}\allowbreak loopback} design relative to the XCK26 device
+capacity (AMD DS987).
+
+\begin{table}[H]
+    \centering
+    \caption{Post-implementation resource utilization of \texttt{hough\_\allowbreak{}loopback}.}
+    \label{tab:fpga-res-util}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X r r c r}
+        \toprule
+        \textbf{Block} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM tiles (36K + 18K)} & \textbf{DSP} \\
+        \midrule
+        Grayscale                 & $88$      & $110$     & $0$                 & $3$   \\
+        Sobel                     & $296$     & $200$     & $1$ ($1 + 0$)       & $0$   \\
+        NMS + Otsu                & $1\,122$  & $2\,084$  & $2.5$ ($2 + 1$)     & $4$   \\
+        Hysteresis                & $94$      & $48$      & $1$ ($0 + 2$)       & $0$   \\
+        Hough                     & $4\,519$  & $4\,076$  & $69.5$ ($46 + 47$)  & $90$  \\
+        AXI DMA                   & $1\,434$  & $2\,132$  & $2$ ($2 + 0$)       & $0$   \\
+        SmartConnect (ctrl + data)& $2\,395$  & $3\,467$  & $0$                 & $0$   \\
+        Processor System Reset    & $17$      & $52$      & $0$                 & $0$   \\
+        \midrule
+        \textbf{Total (report)\textsuperscript{*}} & \textbf{9\,966} & \textbf{12\,171} & \textbf{76 (51 + 50)} & \textbf{97} \\
+        XCK26 capacity (DS987)    & $117\,120$ & $234\,240$ & $144$             & $1\,248$ \\
+        \textbf{Device utilization} & \textbf{8.51\%} & \textbf{5.20\%} & \textbf{52.78\%} & \textbf{7.77\%} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Includes $+1$ LUT and $+2$ FFs of top-level interconnect glue; UltraRAM usage is $0/64$ blocks.}
+\end{table}
+
+The Hough IP dominates memory and arithmetic, consuming $91.4\%$ of the
+design's BRAM tiles ($45$ banks of $2\,940 \times 11$~bits) and $90$ of $97$
+DSPs ($2$ per voting lane), whereas all upstream streaming cores stay
+lightweight. Block RAM ($52.78\%$) is therefore the tightest resource if a DPU
+or CNN accelerator is co-integrated into the same bitstream, while all $64$
+URAM blocks remain free.
+
+\textbf{Post-route timing.} The implemented \texttt{hough\_\allowbreak{}loopback} design
+closed all timing constraints at $250$~MHz with $+0.089$~ns WNS and $+0.010$~ns
+WHS, with no failing endpoints; every milestone bitstream likewise satisfied
+$\text{WNS}, \text{WHS} \ge 0$ prior to board deployment.
+
+\subsection{Throughput and Latency}
+\label{sec:fpga-res-perf}
+
+\textbf{Ideal versus measured PL throughput (Highway-6).} At $250$~MHz,
+streaming one $1280 \times 720$ frame requires $921\,600$ cycles ($3.69$~ms)
+and the Hough peak scan adds $182 \times 737 = 134\,134$ cycles ($1\,055\,734$
+cycles total), giving an analytical ideal PL runtime of $4.22$~ms ($236.8$~fps).
+On Highway-6, continuous PL execution reached $95.6\%$ of this ideal, while
+$6$-frame DMA medians across milestones L2--L6 stayed flat at
+$3.91\text{--}3.93$~ms, confirming no throughput penalty as pipeline stages
+were added. Table~\ref{tab:fpga-res-highway-time} compares the measured PL
+pipeline against the four-thread Cortex-A53 OpenCV baseline on Highway-6.
+
+\begin{table}[H]
+    \centering
+    \caption{PL versus CPU runtime on Highway-6.}
+    \label{tab:fpga-res-highway-time}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X r r c}
+        \toprule
+        \textbf{Configuration} & \textbf{Stage medians (ms)} & \textbf{Total (ms)} & \textbf{FPS} & \textbf{Speedup} \\
+        \midrule
+        CPU OpenCV (4 threads)\textsuperscript{*} & Gray $1.07$ + Canny $8.01$ + Hough $138.52$ & $147.24$ & $6.8$ & $1.0\times$ \\
+        PS BGR packing + PL pipeline & BGR packing $13.86$ + PL $4.42$ & $18.28$ & $54.7$ & $8.1\times$ \\
+        \textbf{PL pipeline only} & \textbf{DMA $3.83$ $\to$ \texttt{DONE} $4.42$ (p99 $4.44$)} & \textbf{4.42} & \textbf{226.3} & \textbf{33.3$\times$} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Measured on Cortex-A53; total is the median of the measured chain, so stage medians do not add exactly. Standalone NumPy $L_1$ Sobel measured $14.16$~ms for reference; BGR packing was measured with the notebook routine, whereas the batch script measured $9.66$~ms (Table~\ref{tab:fpga-res-breakdown}). PL timed by polling \texttt{STATUS.DONE} over $600$ frames.}
+\end{table}
+
+\textbf{End-to-end batch breakdown (Shadow-1000 and Labeled-408).}
+Table~\ref{tab:fpga-res-breakdown} and Figure~\ref{fig:fpga-res-breakdown} break down per-stage end-to-end latency
+(in milliseconds, measured with \texttt{dma.\allowbreak wait()}) for the RTL lane and DPU
+branches. Three observations follow:
+\begin{itemize}
+    \item \textbf{Cortex-A53 bottleneck:} Hardware compute accounts for only
+    $30.6\%$ ($4.82$~ms) of the RTL lane runtime and $4.5\%$ ($3.09$~ms) of the
+    standard DPU runtime, while CPU packing and preprocessing dominate
+    (architectural remedies in Chapter~\ref{ch:conclusion}). RTL batch medians
+    were stable at $15.71$, $15.70$, and $15.74$~ms across $N = 100$, $500$,
+    and $1\,000$ frames on Shadow-1000 ($15.69$~ms on Labeled-408).
+    \item \textbf{DPU fast path:} Replacing floating-point normalization
+    (resize unchanged) and full-mask post-processing on Labeled-408 with a
+    lookup table and band-restricted decoding reduced DPU runtime by $27.0\%$
+    ($69.00 \to 50.39$~ms) while matching standard INT8 inputs and in-band
+    masks ($y \in [450, 599]$) on $408/408$ frames.
+\end{itemize}
+Per-stage hardware latencies inside the PL (in clock cycles) are detailed in
+Section~\ref{sec:fpga-impl}, as no on-board cycle counters were instantiated.
+
+\begin{table}[H]
+    \centering
+    \caption{End-to-end stage latency: RTL lane vs.\ DPU (ms).}
+    \label{tab:fpga-res-breakdown}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Pipeline stage} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU std.}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU fast}\\{\scriptsize (Labeled-408)\textsuperscript{*}}\end{tabular} \\
+        \midrule
+        JPEG decode (A53, shared)         & $17.63$ ($27.29$) & (shared)          & $17.02$ ($18.40$) \\
+        CPU packing / preprocessing       & $9.66$ ($10.59$)  & $55.47$ ($57.08$) & $42.84$ ($43.10$) \\
+        Accelerator compute (PL / DPU)    & \textbf{4.82 (5.01)} & \textbf{3.09 (3.30)} & \textbf{3.09 (3.15)} \\
+        CPU post-processing               & $1.27$ ($1.51$)   & $10.73$ ($12.10$) & $4.34$ ($4.41$)   \\
+        \midrule
+        \textbf{Total, excl.\ decode (ms)}\textsuperscript{$\dagger$} & \textbf{15.74 (16.81)} & \textbf{69.33 (71.34)} & \textbf{50.39 (50.66)} \\
+        \textbf{Throughput, excl.\ decode} & \textbf{63.5~fps} & \textbf{14.4~fps} & \textbf{19.8~fps} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}All latencies are in ms: Shadow-1000 reports median (p99); Labeled-408 reports median (p95), where RTL total was $15.69$~ms ($63.7$~fps) and standard DPU was $69.00$~ms ($14.5$~fps). \textsuperscript{$\dagger$}Medians of per-frame sums.}
+\end{table}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{graphics/results/res_breakdown.jpg}
+    \caption{Median per-stage latency of the RTL lane and DPU branches.}
+    \label{fig:fpga-res-breakdown}
+\end{figure}
+
+\subsection{Power and Energy Efficiency}
+\label{sec:fpga-res-power}
+
+\textbf{Measured SOM power.} Table~\ref{tab:fpga-res-power} and
+Figure~\ref{fig:fpga-res-power} report total SOM
+power (PS, PL, and DDR combined) sampled from the on-board INA260 $5$~V sensor
+in two states: \textit{idle} (bitstream loaded on the PL, no frames streaming)
+and \textit{run} (actively processing frames). Although baseline idle power
+drifted across test sessions ($3.22\text{--}3.61$~W for the RTL overlay),
+within-session comparisons reveal two consistent results: loading the DPU
+overlay adds a constant $1.58$~W idle overhead over \texttt{hough\_\allowbreak{}loopback}
+in every session, whereas active RTL lane processing adds only
+$0.42\text{--}0.56$~W above idle---drawing $1.67\text{--}2.14$~W less total SOM
+power than the DPU during execution. For reference, the four-thread CPU OpenCV
+baseline on Highway-6 measured $3.92$~W ($100$ samples).
+
+\begin{table}[H]
+    \centering
+    \caption{Measured total SOM power in watts (W).}
+    \label{tab:fpga-res-power}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\centering\arraybackslash}X >{\centering\arraybackslash}X c c}
+        \toprule
+        \textbf{Dataset} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU FSNet}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (idle)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (run)}\end{tabular} \\
+        \midrule
+        Highway-6\textsuperscript{*} & $3.61 \to 4.17$ ($+0.56$) & $5.19 \to 5.84$ ($+0.65$) & $+1.58$ & $+1.67$ \\
+        Shadow-1000 & $3.46 \to 3.91$ ($+0.45$) & $5.04 \to 5.86$ ($+0.82$) & $+1.58$ & $+1.95$ \\
+        Labeled-408 & $3.22 \to 3.65$ ($+0.42$) & $4.80 \to 5.79$ ($+0.99$)\textsuperscript{$\dagger$} & $+1.58$ & $+2.14$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Highway-6 lane row measured continuous PL streaming ($218$~fps; $99/728$ idle/run samples; DPU $60/99$); Shadow-1000 ($200$ samples) and Labeled-408 ($82$ samples) measured full pack + PL + post-processing. \textsuperscript{$\dagger$}Included two DPU calls per frame to verify the fast path.}
+\end{table}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{graphics/results/res_power.jpg}
+    \caption{Idle and active SOM power across sessions.}
+    \label{fig:fpga-res-power}
+\end{figure}
+
+\textbf{Calculated energy per frame.} Energy per frame is computed as
+$E = P_{\text{run}} \times t$:
+\begin{itemize}
+    \item \textbf{End-to-end comparison (Shadow-1000, excl.\ JPEG decode):}
+    Within the same session and wait mode, the RTL lane branch consumed
+    $61.5$~mJ per frame ($3.909$~W over $15.74$~ms) versus $406.3$~mJ per
+    frame for the DPU branch ($5.861$~W over $69.33$~ms), a $6.6\times$
+    reduction in energy per frame.
+    \item \textbf{Micro-benchmarks (Highway-6):} One frame of continuous PL
+    streaming consumed $19.1$~mJ ($4.17$~W at $218$~fps), one DPU inference
+    call $18.1$~mJ ($5.84$~W over $3.10$~ms), and one pass of the CPU OpenCV
+    chain $577.6$~mJ ($3.92$~W over $147.24$~ms).
+\end{itemize}
+Because INA260 monitors the $5$~V SOM rail, all figures represent
+\textbf{total SOM energy} rather than isolated accelerator energy.
+
+\subsection{Lane Detection Accuracy}
+\label{sec:fpga-res-quality}
+
+\textbf{Metrics.} Ground-truth ego-lane accuracy on Labeled-408 was evaluated
+over $y \in [450, 719]$ using strict ego-lane IoU (frames without a two-sided
+polygon score~$0$), median lane-center lateral error at $y = 560$, and center
+miss rate; raw FSNet masks were evaluated over $y \in [450, 599]$ because the
+$640 \times 320$ FSNet crop stops above row~$600$. Self-reported confidence
+$\kappa$ (Section~\ref{sec:fpga-post}) is distinct from ground-truth accuracy.
+
+\textbf{Labeled-408 ground-truth results.} The DPU results are discussed in
+Section~\ref{sec:post_quantization}.
+
+\begin{table}[H]
+    \centering
+    \caption{Ground-truth ego-lane accuracy on Labeled-408.}
+    \label{tab:fpga-res-quality}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c c c}
+        \toprule
+        \textbf{Method} & \textbf{Polygon} & \textbf{Strict IoU} & \textbf{Err.\ $y{=}560$} & \textbf{Miss} & \textbf{Err.\ $>100$~px} \\
+        \midrule
+        PL + PS post-processing                  & $64.3\%$  & $0.299$ & $147.5$~px & $1.8\%$ & $59.2\%$ \\
+        DPU FSNet pixel mask\textsuperscript{*}  & $100.0\%$ & $0.840$ & $10.0$~px  & $1.4\%$ & $18.4\%$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Evaluated over $y \in [450, 599]$; all line-based methods were evaluated over $y \in [450, 719]$.}
+\end{table}
+
+\textbf{Unlabeled PL--DPU agreement (Highway-6 and Shadow-1000).} On unlabeled
+sets, the PL polygon was compared against the DPU FSNet ego mask over
+$y \ge 450$ (measuring inter-method agreement rather than ground-truth
+accuracy). On Highway-6, the PL branch reported \texttt{both} on $6/6$ frames
+(confidence $0.88\text{--}0.96$) with a $0.902$ median IoU agreement
+($0.802\text{--}0.930$). On Shadow-1000, the PL branch reported \texttt{both}
+on $64.6\%$ of frames ($15.9\%$ \texttt{left\_\allowbreak{}only}, $18.4\%$
+\texttt{right\_\allowbreak{}only}, $1.1\%$ \texttt{lost}), with median PL--DPU IoU agreement
+measuring $0.468$ (normal, $400$ frames), $0.325$ (light shadow, $300$ frames),
+and $0.139$ (heavy shadow/hood, $300$ frames).
+
+\subsection{Comparison with CPU and DPU Baselines}
+\label{sec:fpga-res-compare}
+
+\textbf{CPU baseline.} Runtime ($147.24$~ms, $33.3\times$ slower than PL)
+and SOM energy ($577.6$~mJ) of the Cortex-A53 OpenCV chain were established in
+Sections~\ref{sec:fpga-res-perf}--\ref{sec:fpga-res-power}. Algorithmically,
+the OpenCV chain ran with the GNOME desktop active, voted over the full image
+using non-Otsu Canny, and returned raw \texttt{HoughLines} candidates without
+ego-lane selection, so large-batch accuracy and trade-off comparisons focus on
+the DPU baseline.
+
+\textbf{DPU baseline.} Speed, SOM power, and accuracy of the branches are
+compared in Tables~\ref{tab:fpga-res-breakdown}, \ref{tab:fpga-res-power},
+and~\ref{tab:fpga-res-quality}:
+\begin{itemize}
+    \item \textbf{DPU FSNet baseline:} FSNet~B2 INT8 on the DPU achieves strong
+    semantic segmentation and the
+    highest ego-lane accuracy,
+    remaining resilient in dark scenes ($0.844$ day vs.\ $0.821$ dark ego IoU),
+    at the expense of $4.4\times$ higher standard latency ($69.33$ vs.\
+    $15.74$~ms; $3.2\times$ on the $50.39$~ms fast path vs.\ $15.69$~ms RTL),
+    $6.6\times$ higher SOM energy ($406.3$ vs.\ $61.5$~mJ), and $1.58$~W higher
+    idle power.
+    \item \textbf{PL branch:} The PL branch is the
+    fastest and lowest-energy option and matches DPU geometry on open highways
+    ($0.902$ median agreement on Highway-6), but drops to $0.299$ IoU on
+    Labeled-408 ($0.139$ agreement under heavy shadows) because straight-line
+    Hough voting lacks semantic filtering against vehicle, hood, and shadow
+    edges.
+\end{itemize}
+
+\subsection{Comparison with Related Work}
+\label{sec:fpga-res-related}
+
+Section~\ref{sec:related_fpga} reviews four published FPGA designs.
+Tables~\ref{tab:fpga-res-related} and~\ref{tab:fpga-res-related-util} compare
+the PL pipeline against them in normalized pixel time
+($\text{ns/pixel}$) and resource usage. Power and Lam's~\cite{lam2024} video-level accuracy
+($85.49\%$) are omitted due to incompatible measurement protocols.
+
+\begin{table}[H]
+    \centering
+    \caption{Throughput comparison with prior FPGA designs.}
+    \label{tab:fpga-res-related}
+    \footnotesize
+    \setlength{\tabcolsep}{3.5pt}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X c c c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Work} & \textbf{Device} & \textbf{Stages} & \textbf{Res.} & \textbf{MHz} & \textbf{ms} & \textbf{ns/px} & \textbf{Measurement} \\
+        \midrule
+        Alshemi et al.\ (2022)~\cite{alshemi2022} & ZC706 & Sobel + bin.\ + Hough & $512^2$ & $100$ & $2.62$ & $9.99$ & First pixel to Hough matrix; peaks in MATLAB \\
+        Guo \& Wu (2023)~\cite{guo2023} & Cyclone IV E & Improved Canny + Otsu (no Hough) & $512^2$ & $50$ & $1.231$ & $4.70$ & Simulation at $50$~MHz \\
+        D.\ K.\ Lam (2024)~\cite{lam2024} & VC707 & Sobel + Hough + inv.\ Hough & $1024^2$ & $250$ & $4.19$ & $4.00$ & Vivado simulation only \\
+        Yun \& Park (2024)~\cite{yun2024} & DE1-SoC & Canny + Hough (VHDL) & $1028{\times}720$ & $100$ & $12.53$\textsuperscript{*} & $16.93$ & On-board cycle count at $100$~MHz \\
+        \textbf{This work} & \textbf{KV260} & \textbf{Gray + Sobel + NMS + Otsu + Hys + Hough + Top-16} & \textbf{1280$\times$720} & \textbf{250} & \textbf{4.42} & \textbf{4.79} & \textbf{On-board DMA $\to$ \texttt{DONE}, bit-exact} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Calculated as $3.31 + 9.22$~ms from reported cycle counts.}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Resource comparison with prior FPGA designs.}
+    \label{tab:fpga-res-related-util}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X l r r c r}
+        \toprule
+        \textbf{Work} & \textbf{Device} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM} & \textbf{DSP} \\
+        \midrule
+        Alshemi et al.\ (2022) & ZC706 (Zynq-7000) & $20\,022$ & $9\,439$ & $180$ & $180$ \\
+        Guo \& Wu (2023) & Cyclone IV E & $3\,303$\textsuperscript{*} & --- & $261$~KB & --- \\
+        D.\ K.\ Lam (2024) & Virtex-7 VC707 & $2\,483$ & $3\,222$ & $36$ & $1$ \\
+        Yun \& Park (2024) & DE1-SoC (Cyclone V) & (gate count) & --- & --- & --- \\
+        \textbf{This work} & \textbf{KV260 (XCK26)} & \textbf{9\,966} (IP: $6\,119$) & \textbf{12\,171} (IP: $6\,518$) & \textbf{76} (IP: $74$) & \textbf{97} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Reported as ``Used Slices'' on Altera Cyclone~IV.}
+\end{table}
+
+On the complete RGB-to-Top-16 chain including the AXI DMA transfer, this work
+reaches $4.79$~ns/pixel at $1280 \times 720$. This is comparable to Lam~(2024)
+($4.00$~ns/pixel) and Guo \& Wu~(2023) ($4.70$~ns/pixel, edge detection only),
+both reported from simulation.
+\par\endgroup
+
+\section{Control and Embedded Subsystem Implementation and Evaluation}
+\label{sec:control_implementation}
+
+\begingroup\sloppy
+\subsection{Purpose and Reference Model}
+\label{sec:steering-reference-model}
+
+The purpose of this simulation is to explain how the approximation coefficients in Equations \eqref{eq:steering-original-10}--\eqref{eq:steering-original-12} are selected and to determine whether the fitted equations reproduce the exact Ackermann trajectory more closely~\cite{scheffe2020}. The exact model is used as the expected mathematical output. The comparison is a numerical verification of the approximation, not a calibration against measurements from the physical vehicle.
+
+The assumed wheelbase is \(L\) = 0.192 m, with \(l_I=L/2\) = 0.096 m. For this controlled study, \(\gamma = d\) in radians, \(p_{1}\) = 1, and \(p_{8} = p_{9}\) = 0. The exact relationships derived previously are
+
+\[
+\begin{aligned}
+v_I^{\mathrm{exp}}&=v_O\sqrt{1+(\tfrac{l_I}{L}\tan d)^2},\\ \beta^{\mathrm{exp}}&=\arctan(\tfrac{l_I}{L}\tan d),\qquad \dot{\psi}^{\mathrm{exp}}=\tfrac{v_O}{L}\tan d.
+\end{aligned}
+\]
+Under the same assumptions, the reduced Taylor model is
+
+\[
+v_I^{\mathrm{mod}}=v_O(1+p_2d^2),\quad \beta^{\mathrm{mod}}=p_3d,\quad \dot{\psi}^{\mathrm{mod}}=p_4v_Od.
+\]
+The nominal coefficients follow from the small-angle derivations in Section~\ref{sec:steering-compensation}:
+
+\[
+p_2=\frac{(l_I/L)^2}{2}=0.125,\quad p_3=\frac{l_I}{L}=0.5,\quad p_4=\frac{1}{L}=5.208333\ \mathrm{m}^{-1}.
+\]
+
+\subsection{How the Coefficients Are Selected}
+\label{sec:steering-fitting-method}
+
+The training dataset consists of 201 uniformly spaced steering commands from \(-20^\circ\) to \(20^\circ\), at \(v_{O}\) = 1 m/s. To select \(p_{2}\), the midpoint speed is calculated for each training angle using the exact Ackermann equation and the reduced Taylor equation. The root mean square error (RMSE) is
+
+\[
+\mathrm{RMSE}(p_2)=\sqrt{\frac{1}{N}\sum_{j=1}^N\left(v_{I,j}^{\mathrm{mod}}-v_{I,j}^{\mathrm{exp}}\right)^2},\qquad N=201.
+\]
+A smaller RMSE means that the approximation is closer to the exact relationship over the training interval. The same procedure is applied to \(p_{3}\) using the direction angle \(\beta\) and to \(p_{4}\) using the yaw rate \(\dot{\psi}\). Under the fixed calibration assumptions, the three coefficients affect separate outputs and can therefore be fitted independently.
+
+The least-squares method selects the value of each coefficient that minimizes its error. The coefficient sweeps on the following pages compare multiple tested values and show why the fitted values are preferable to the nominal Taylor coefficients for this training interval. The plotted intervals are illustrative; the minima are calculated independently of the plotted grid.
+
+\subsection{Ackermann Simulation and Parameter Identification}
+\label{sec:steering-identification}
+
+\subsubsection{Searching for the Midpoint-Speed and Direction Coefficients}
+For \(p_{2}\), only the midpoint-speed equation is varied. The horizontal axis in Figure~\ref{fig:steering-original-6.2}(a) represents candidate values of \(p_{2}\); the vertical axis shows the speed RMSE in mm/s. The square marks the nominal Taylor coefficient and the circle marks the fitted minimum. Moving to either side of the minimum increases the error.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=16,viewport=67.5 496.890 528.5 685.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=16,viewport=67.5 174.890 528.5 364.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=17,viewport=67.5 493.890 528.5 683.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (c)}
+  \end{minipage}
+  \caption[RMSE of the midpoint speed, velocity-direction angle, and yaw rate versus the trial coefficients.]{(a) Midpoint-speed RMSE as a function of the trial coefficient \(p_{2}\). (b) Velocity-direction angle RMSE as a function of the trial coefficient \(p_{3}\). (c) Yaw-rate RMSE as a function of the trial coefficient \(p_{4}\).}
+  \label{fig:steering-original-6.2}
+\end{figure}
+
+The nominal value 0.125000 gives an RMSE of 0.401382 mm/s. The minimum occurs at \(p_{2}\) = 0.131971, reducing the error to 0.117961 mm/s. The difference arises because a second-order polynomial approximates the exact nonlinear speed relationship over a finite interval rather than only at zero steering.
+
+For \(p_{3}\), the same procedure compares \(p_{3}d\) with the exact direction angle \(\beta\). This time the vertical axis is the angle RMSE in degrees.
+
+The minimum occurs at \(p_{3}\) = 0.509436 rather than the nominal 0.500000. The direction-angle RMSE decreases from 0.\(119710^\circ\) to 0.\(048374^\circ\). Both graphs contain a single error curve, making the selection criterion visible without comparing multiple output signals.
+
+\subsubsection{Searching for the Yaw-Rate Coefficient}
+The coefficient \(p_{4}\) determines the proportional relationship between the steering command and the yaw rate. The exact expression uses tan \(d\), whereas the approximate expression uses \(d\). The nominal coefficient is \(1/L\); it is a small-angle result. The search determines a coefficient that better approximates the nonlinear function over the selected steering range.
+
+The lowest yaw-rate RMSE occurs at \(p_{4}\) = 5.341211 m\({}^{-1}\). At this point the error is 0.\(686493^\circ\)/s, compared with 1.\(687905^\circ\)/s for the nominal value 5.208333 m\({}^{-1}\). Increasing or decreasing \(p_{4}\) away from the minimum causes the predicted yaw rate to depart further from the exact value across the training samples.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Nominal and fitted values with their static training errors.}
+  \label{tab:steering-original-6.1}
+  \small
+\begin{tabularx}{\linewidth}{@{}l r r X l@{}}
+\toprule
+\textbf{Parameter} & \textbf{Nominal} & \textbf{Fitted} & \textbf{RMSE: before \(\to\) after} & \textbf{Unit} \\
+\midrule
+\(p_2\) & 0.125000 & 0.131971 & \(0.401382\to0.117961\) & mm/s \\
+\(p_3\) & 0.500000 & 0.509436 & \(0.119710\to0.048374\) & deg \\
+\(p_4\) & 5.208333 & 5.341211 & \(1.687905\to0.686493\) & deg/s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The selected coefficients are not chosen because they happen to be close to the theoretical values. Each is chosen because it minimizes the corresponding squared error with respect to the exact model for the specified dataset. The results agree with the previous three-parameter study to six decimal places. The calibration coefficients \(p_{1} , p_{8}\) and \(p_{9}\) remain fixed because no measured velocity scaling or steering and orientation offsets are introduced in the reference data.
+
+The static fit demonstrates that the individual mathematical relationships are approximated more accurately. However, it does not prove that the accumulated position error will decrease. To investigate that question, the next test integrates the motion equations using a separate, time-varying steering maneuver.
+
+\subsection{Trajectory Verification}
+\label{sec:steering-trajectory-verification}
+
+\subsubsection{Trajectory Verification: Before Fitting}
+To make the trajectory comparison easy to interpret, the previous multi-turn test is replaced by one smooth left turn. A new synthetic input profile is defined over 0 \(\leq t \leq T\) = 2 s:
+
+\[
+v_O(t)=0.7+0.15\sin^2(\pi t/T)\ \mathrm{m/s},\quad d(t)=\frac{18\pi}{180}\sin(\pi t/T)\ \mathrm{rad}.
+\]
+The vehicle starts and ends with zero steering, reaches a maximum angle of \(18^\circ\), and remains within the static fitting interval. The speed varies from 0.70 to 0.85 m/s. These inputs are assumed for illustration and are not sensor measurements. They were not used as a trajectory-fitting objective.
+
+All models begin at \((x,y,\psi)=(0,0,0)\) and use the same forward Euler integration, with \(T_s=0.02\) s and 101 samples:
+
+\[
+\begin{aligned}
+x_{j+1}&=x_j+T_sv_{I,j}\cos(\psi_j+\beta_j),\\ y_{j+1}&=y_j+T_sv_{I,j}\sin(\psi_j+\beta_j),\\ \psi_{j+1}&=\psi_j+T_s\dot{\psi}_j.
+\end{aligned}
+\]
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=18,viewport=67.5 240.890 528.5 531.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=19,viewport=67.5 391.890 528.5 681.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}
+  \caption{(a) Exact Ackermann trajectory versus the nominal Taylor trajectory at I. (b) Exact Ackermann trajectory versus the fitted Taylor trajectory at I.}
+  \label{fig:steering-original-6.5}
+\end{figure}
+
+The solid line is the exact mathematical reference. The dashed line uses the original Taylor coefficients. The circle and cross show their final positions. Although the curves begin together, the approximation introduces speed, direction and yaw-rate differences that accumulate during motion. The final position discrepancy is 30.24 mm and the position RMSE over the complete maneuver is 13.48 mm.
+
+\subsubsection{Trajectory Verification: After Fitting}
+The experiment is repeated with the same input signals, initial position and integration method. Only the values of \(p_{2} , p_{3}\) and \(p_{4}\) are changed to the fitted values in Table~\ref{tab:steering-original-6.1}. Figure~\ref{fig:steering-original-6.5}(b) uses exactly the same axis limits and spatial scale as Figure~\ref{fig:steering-original-6.5}(a), so visual improvement is not caused by changing the plot scale.
+
+The fitted trajectory lies closer to the reference in this maneuver. For each sample, define the position discrepancy as \(e_j=\sqrt{(x_j-x_j^{\mathrm{exp}})^2+(y_j-y_j^{\mathrm{exp}})^2}\). Position RMSE is \(\sqrt{\sum_j e_j^2/N}\), and final position error is \(e_N\). Yaw-angle RMSE is computed from the integrated orientation differences, rather than the static yaw-rate differences.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Results from the two-second trajectory experiment.}
+  \label{tab:steering-original-6.2}
+  \small
+\begin{tabularx}{\linewidth}{@{}X r r r@{}}
+\toprule
+\textbf{Metric} & \textbf{Nominal} & \textbf{Fitted} & \textbf{Reduction} \\
+\midrule
+Position RMSE (mm) & 13.483 & 1.786 & 86.75\% \\
+Final position error (mm) & 30.244 & 2.626 & 91.32\% \\
+Yaw-angle RMSE (deg) & 1.418 & 0.144 & 89.82\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The results demonstrate the benefit of the fitted coefficients for this specific simulated maneuver. The reduction is not a universal guarantee for other inputs, especially outside the training interval. The coefficients are numerical approximation parameters, not identified physical errors of the real vehicle. The plots and metrics illustrate the numerical comparison of the three models. The next chapter uses the established vehicle geometry to define obstacle position and avoidance targets.
+
+\subsection{Velocity-Dependent Steering Bounding Verification}
+\label{sec:steering-bound-verification}
+
+\subsubsection{Numerical Illustration of the Steering Limit}
+Equation \eqref{eq:steering-original-18} is evaluated for rear-axle speeds from 0 to 5 m/s, using the illustrative wheelbase \(L=0.192\) m from Section~\ref{sec:steering-reference-model}, mechanical limits \(-30^\circ\) and \(+30^\circ\), and \(a_{y,\max}=2\) m/s\(^2\). These are assumed simulation settings, not measured vehicle limits or recommended operating speeds. Calculations use radians; angles are displayed in degrees.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=21,viewport=67.5 503.890 528.5 686.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=22,viewport=67.5 386.890 528.5 561.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}
+  \caption{(a) Lower and upper steering-angle bounds versus rear-axle speed. (b) Hard saturation at a simulated rear-axle speed of 2 m/s.}
+  \label{fig:steering-original-6.7}
+\end{figure}
+
+At low speed the mechanical constraint determines the limit. The transition to the acceleration constraint occurs when \(\tan\gamma_{\max}=La_{y,\max}/v_O^2\), giving
+
+\[
+v_{\mathrm{transition}}=\sqrt{\frac{La_{y,\max}}{\tan\gamma_{\max}}}=0.816\ \mathrm{m/s}.
+\]
+Above this speed, the upper and lower bounds approach zero as the acceleration constraint becomes more restrictive. The shaded region between the two curves represents the permitted signed steering angles under the chosen model and assumptions.
+
+\subsubsection{Numerical Verification and Interpretation}
+Table~\ref{tab:steering-original-6.3} compares the constant requested steering angle (\(\gamma=20^\circ\)) with the output angle \(\gamma _{\mathrm{limited}}\). The last column uses the output angle in Equation \eqref{eq:steering-original-17}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Requested and output steering angles under velocity-dependent constraints.}
+  \label{tab:steering-original-6.3}
+  \small
+\begin{tabularx}{\linewidth}{@{}r X X X r@{}}
+\toprule
+\(v_O\) (m/s) & Admissible angle (deg) & Requested angle (deg) & Output angle (deg) & \(|a_{y,O}|\) (m/s\(^2\)) \\
+\midrule
+0.00 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.000 \\
+0.50 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.474 \\
+1.00 & \([-21.01, +21.01]\) & 20.00 & 20.00 & 1.896 \\
+2.00 & \([-5.48, +5.48]\) & 20.00 & 5.48 & 2.000 \\
+3.00 & \([-2.44, +2.44]\) & 20.00 & 2.44 & 2.000 \\
+5.00 & \([-0.88, +0.88]\) & 20.00 & 0.88 & 2.000 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The simulation checks 501 speeds and 401 steering requests (200,901 combinations), using \(k_s=1\) and \(p_8=0\) as illustrative calibration values. Angle and command clipping agree numerically, and the mechanical and modeled acceleration limits are satisfied to numerical tolerance. These results verify the mathematical implementation only. If clipping prevents the vehicle from following an avoidance path, the speed must be reduced or the path recalculated; collision clearance must be checked again. The actual values of \(\gamma_{\max}\) and \(a_{y,\max}\) remain subject to measurement and validation.
+\par\endgroup

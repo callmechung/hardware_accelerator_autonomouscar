@@ -4,67 +4,146 @@
 \section{Background and Motivation}
 \label{sec:background}
 
-[Introduce the broader context of your research problem, industrial or academic relevance, and why existing solutions need improvement. Cite prior studies from \texttt{references.bib}, for example~\cite{example_article2025,example_conf2024}.]
+\subsection{Road Traffic Accidents and Their Causes}
+\label{sec:road_accidents}
+
+Road traffic accidents remain a serious public health issue worldwide. According to the World Health Organization (WHO) Global Status Report on Road Safety 2023~\cite{ref1}, around 1.19 million people died in road traffic accidents in 2021. However, the WHO notes that the world is still far from the goal of cutting traffic deaths in half by 2030. Moreover, most victims are vulnerable road users, as shown in Figure~\ref{fig:fig1_1}. Specifically, riders of motorcycles and two- or three-wheeled vehicles make up 30\% of deaths, while pedestrians and cyclists account for 21\% and 5\%, respectively. In contrast, people inside four-wheeled vehicles represent 25\% of all deaths.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.45\textwidth]{graphics/AI_figure/figures/fig1_1_road_deaths_by_user.png}
+  \caption[Distribution of road traffic deaths by road user type, worldwide and by WHO region.]{Distribution of road traffic deaths by road user type, worldwide and by WHO region. Source:~\cite{ref1}.}
+  \label{fig:fig1_1}
+\end{figure}
+
+To better understand what causes these accidents, the U.S. National Highway Traffic Safety Administration (NHTSA) conducted on-scene investigations in the National Motor Vehicle Crash Causation Survey (NMVCCS) from 2005 to 2007~\cite{ref2}. For each crash, investigators assigned a ``critical reason'', which is the last event in the chain leading to the accident. This critical reason was assigned to the driver in about 94\% of cases, while the vehicle and the environment each accounted for about 2\%. Within the driver-related group, recognition errors such as lack of focus, distraction, and inadequate observation made up about 41\%. Decision errors, including driving too fast or misjudging the distance and speed of other vehicles, accounted for about 33\%. These numbers clearly show that most crashes are linked to how drivers perceive the situation and react to it.
+
+\subsection{Advanced Driver-Assistance Systems (ADAS)}
+\label{sec:adas}
+
+To reduce traffic accidents caused by these human errors, Advanced Driver-Assistance Systems (ADAS) have been researched and developed. ADAS is a group of technologies designed to automate, adjust, and improve vehicle functions to increase safety and driving comfort~\cite{ref3}. In simple terms, an ADAS uses sensors such as cameras, radar, and ultrasonic sensors to observe the road and surrounding area (Figure~\ref{fig:fig1_2}). Based on this information, the system warns the driver or intervenes in driving when necessary. Common ADAS functions include:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Adaptive Cruise Control (ACC):} Adjusts the vehicle speed automatically to keep a safe distance from the vehicle ahead.
+  \item \textbf{Lane Departure Warning (LDW):} Gives audio and visual alerts when the vehicle drifts out of its lane.
+  \item \textbf{Lane Keeping Assist (LKA):} Applies corrective steering to bring the vehicle back to the center of the lane.
+  \item \textbf{Pre-Collision Warning (PCW):} Warns the driver when the risk of colliding with a pedestrian, cyclist, or vehicle ahead is high.
+  \item \textbf{Automatic Emergency Braking (AEB):} Applies the brakes automatically when the driver takes no action to avoid a crash.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.60\textwidth]{graphics/AI_figure/figures/fig1_2_adas_overview.png}
+  \caption[Overview of ADAS functions and supporting sensors]{Overview of ADAS functions around a vehicle and the sensors that support them.}
+  \label{fig:fig1_2}
+\end{figure}
+
+Furthermore, ADAS is divided into two types. Passive ADAS warns the driver about a dangerous situation, and the driver must take action, such as in PCW and LDW. In contrast, active ADAS allows the vehicle to act automatically to prevent a severe crash~\cite{ref3}. For example, AEB brakes automatically when a collision is about to happen and the driver does not react, while LKA applies corrective steering.
+
+To classify the degree of vehicle automation, the Society of Automotive Engineers (SAE) defines six levels from 0 to 5, as shown in Table~\ref{tab:tab1_1}~\cite{ref3}. In this classification, ADAS covers Levels 1 and 2, where the driver still monitors the driving environment. From Level 3 onward, the system is classified as an Automated Driving System (ADS), where the system monitors the driving environment itself.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Six levels of driving automation defined by SAE.}
+  \label{tab:tab1_1}
+  \begin{tabular}{@{}c >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.4cm} >{\raggedright\arraybackslash}p{2.8cm} c@{}}
+    \toprule
+    \textbf{Level} & \textbf{Name} & \textbf{System Function} & \textbf{Environment Monitoring} & \textbf{Group} \\
+    \midrule
+    0 & No Automation & No driving control support & Driver & -- \\
+    1 & Driver Assistance & Controls either steering or braking/acceleration & Driver & ADAS \\
+    2 & Partial Automation & Controls both steering and braking/acceleration & Driver & ADAS \\
+    3 & Conditional Automation & Performs all driving tasks under specific conditions & System & ADS \\
+    4 & High Automation & Performs all driving tasks within limited conditions & System & ADS \\
+    5 & Full Automation & Performs all driving tasks under all conditions & System & ADS \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+At Level 2, the driver must monitor all operations and stay ready to take control at any time. At Level 3, the system handles most driving tasks, but the driver must take over when the system requests it. Therefore, ADAS directly targets recognition and reaction, which are the main stages where driver errors occur in the NHTSA data.
 
 \section{Problem Statement}
 \label{sec:problem_statement}
 
-[Clearly define the specific technical gaps your project addresses:]
+Perception is the first stage in an ADAS pipeline, so any error in this stage spreads to all later stages. However, building a camera-based perception system that is both reliable and practical to run on a vehicle still faces four open problems.
 
-\begin{enumerate}[leftmargin=1.8em, itemsep=6pt]
-  \item \textbf{[Challenge 1]:} [Describe the first limitation or bottleneck.]
-  \item \textbf{[Challenge 2]:} [Describe the second limitation or bottleneck.]
-  \item \textbf{[Challenge 3]:} [Describe the third limitation or bottleneck.]
-\end{enumerate}
+First, modern detection and segmentation networks are usually trained on a fixed set of predefined classes~\cite{ref3}. Because of this, they struggle to handle unseen objects, especially when those objects lie on the road ahead. Even large driving datasets suffer from a long-tail distribution. For example, in the BDD100K dataset, the car class has over one million instances, while the train class has only 179~\cite{ref4}. Therefore, a fixed class list can hardly cover every object that might appear on the lane.
+
+Second, lane cues on the road can easily degrade. Classical image processing pipelines combine noise filtering, Canny or Sobel edge detection, and the Hough transform at a low cost. However, their accuracy drops sharply under shadows, faded markings, or complex road geometry. In addition, sun glare, especially light reflecting off wet road surfaces, can make lane borders and road markings impossible to detect~\cite{ref3}. Furthermore, identifying the drivable area requires more than finding lane lines, because it also depends on the positions of other vehicles~\cite{ref4}.
+
+Third, onboard perception faces strict limits in latency, power, and hardware. An autonomous driving system must respond within about 0.1 s in real traffic. High-performance GPUs can reach this latency, but their high power consumption can reduce the driving range of the vehicle~\cite{ref3}. An FPGA-based accelerator is a practical alternative, but it cannot execute every neural network layer. For instance, the DPU for Versal does not support the SiLU activation function, so a study deploying YOLOv5 had to replace it with LeakyReLU. Moreover, pre-configured DPUs can limit flexibility when working with uncommon network structures~\cite{ref5}. Although INT8 integer arithmetic reduces hardware cost, it must be designed together with training or calibration to avoid accuracy loss~\cite{ref6}. In addition, on an SoC FPGA, the CPU still has to handle pre-processing and post-processing, so the latency of the whole pipeline does not depend on the accelerator alone.
+
+Finally, evaluating and comparing existing solutions still has clear limitations. Prior studies report latency, power, datasets, and platforms in different ways, so their results are hard to compare directly. Section~\ref{sec:research_gap} shows this problem for the three studies closest to this thesis. Furthermore, offline evaluation on labeled datasets does not fully reflect real driving quality, because it does not include the closed control loop of the vehicle.
 
 \section{Research Objectives}
 \label{sec:objectives}
 
+The overall goal of this thesis is to build a miniature vehicle with advanced driver-assistance features. Camera-based perception runs on a Kria KV260 FPGA board, and its outputs are converted into driving commands. This goal is divided into four specific objectives, where the first three correspond to each team member's role and the fourth is shared:
+
 \begin{itemize}[leftmargin=1.8em, itemsep=6pt]
-  \item \textbf{Objective 1:} [Design / architecture goal.]
-  \item \textbf{Objective 2:} [Core algorithmic / engineering goal.]
-  \item \textbf{Objective 3:} [Implementation / deployment goal.]
-  \item \textbf{Objective 4:} [Evaluation and benchmarking goal.]
+  \item \textbf{Objective 1 -- AI-Based Perception:} Design, train, and INT8-quantize a lightweight freespace segmentation network using only accelerator-supported operations, so the same model can run on both the Xilinx DPU (baseline) and a custom CNN accelerator. Build post-processing to convert predicted masks into lane positions and per-direction free space, packed into a compact output packet for the control layer.
+  \item \textbf{Objective 2 -- FPGA Hardware:} Implement a classical lane detection pipeline in the programmable logic (PL) of the KV260 (grayscale conversion, Sobel, non-maximum suppression with Otsu thresholding, double thresholding with hysteresis, and Hough transform) at one pixel per clock cycle. Verify each block bit-for-bit against a software reference model, and measure latency, energy, and resource usage. In the longer term, implement custom pre-processing and CNN accelerator IPs in the PL and combine them into one bitstream.
+  \item \textbf{Objective 3 -- Control and Embedded Software:} Build an Ackermann kinematic model of the vehicle, speed-based steering limits, and an obstacle avoidance trajectory generator, then verify them in simulation before deploying onto the vehicle. Develop embedded software to connect all blocks, add a distance-sensor safety layer, and transmit telemetry to the cloud via an ESP32.
+  \item \textbf{Objective 4 -- Overall System Evaluation:} Validate the system stage by stage and report accuracy, latency, resource usage, and power under clear measurement conditions. The target throughput is 30 frames per second~\cite{ref5}, so that all subsystems can later be integrated onto the vehicle.
 \end{itemize}
 
 \section{System Scope and Overview}
 \label{sec:scope}
 
-[Summarize the target scope, system boundaries, and key technologies. You can place an architecture figure under \texttt{graphics/} and include it using \texttt{\textbackslash includegraphics}.]
+\subsection{Scope}
+\label{sec:scope_in_out}
 
-Table~\ref{tab:sample_overview} illustrates the standard table formatting provided by \texttt{booktabs}.
+Table~\ref{tab:tab1_2} summarizes what is in scope across both phases (matching Section~\ref{sec:objectives}) and what lies outside the scope of this project.
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
   \centering
-  \caption{Sample system module overview table.}
-  \label{tab:sample_overview}
-  \begin{tabular}{@{}l l p{7.0cm}@{}}
+  \caption{Project scope.}
+  \label{tab:tab1_2}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{6.0cm} >{\raggedright\arraybackslash}p{5.0cm}@{}}
     \toprule
-    \textbf{Module} & \textbf{Technology Stack} & \textbf{Primary Responsibility} \\
+    \textbf{Category} & \textbf{In Scope} & \textbf{Out of Scope} \\
     \midrule
-    Module A & \texttt{[Framework / Tool]} & [Core responsibility of Module A.] \\
-    Module B & \texttt{[Framework / Tool]} & [Core responsibility of Module B.] \\
-    Module C & \texttt{[Framework / Tool]} & [Core responsibility of Module C.] \\
+    Perception & Four-class freespace segmentation from one front-facing camera (background, other road, ego lane, adjacent lane), and classical image-processing lane detection in the PL & Individual obstacle classification, traffic sign and traffic light recognition, and mapping \\
+    Hardware & Kria KV260, DPU B4096 as the baseline, and custom pre-processing and CNN IPs in the PL & Other boards, multiple cameras, or 360$^\circ$ surround view \\
+    Control & Ackermann kinematic model, speed-based steering limits, obstacle avoidance path, distance-sensor safety layer, and ESP32 remote dashboard & Global path planning and driving on real roads outside the test track \\
+    Data and evaluation & Training on BDD100K supplemented with vehicle camera images, offline evaluation, and on-board measurements & Claims about driving quality outside the team's test environment \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\section{Contributions of the Thesis}
-\label{sec:contributions}
+Three limitations should be noted from the start. First, BDD100K images are captured from full-size cars on real roads, while the target platform is a miniature vehicle with a different camera and viewpoint. Therefore, BDD100K accuracy indicates relative quality across models rather than final track performance. Second, the camera is not yet calibrated, so lane-branch outputs are measured in pixels and degrees, and Level 3 of the perception packet (in cm) is not yet populated. Third, in Phase 1, the control layer is verified only through numerical simulation and has not yet run on the physical vehicle.
 
-\begin{enumerate}[leftmargin=1.8em, itemsep=6pt]
-  \item \textbf{[Contribution 1]:} [Brief statement of engineering or research novelty.]
-  \item \textbf{[Contribution 2]:} [Brief statement of system implementation.]
-  \item \textbf{[Contribution 3]:} [Brief statement of experimental verification.]
-\end{enumerate}
+\subsection{Main Modules}
+\label{sec:main_modules}
+
+Table~\ref{tab:tab1_3} lists the main system modules, their technologies, responsibilities, and assigned owners.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Main system modules.}
+  \label{tab:tab1_3}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}p{4.9cm} >{\raggedright\arraybackslash}p{2.0cm}@{}}
+    \toprule
+    \textbf{Module} & \textbf{Technology} & \textbf{Responsibility} & \textbf{Owner} \\
+    \midrule
+    Segmentation network & PyTorch, ONNX, INT8 & Lightweight network for freespace and lane classes, trained offline and quantized & Tran Quoc Thang \\
+    Post-processing and output packet & Python (NumPy), C on ARM & Converts masks into lane positions and free space, and packs perception\_v0 & Tran Quoc Thang \\
+    PL lane detection pipeline & Verilog, SystemVerilog, Vivado, Python on PS & Grayscale, Sobel, NMS and Otsu, hysteresis thresholding, and Hough transform, with PS filtering and ego-lane selection & Nguyen Viet Trung \\
+    Pre-processing and CNN accelerator & Verilog, SystemVerilog, Vivado, Kria PYNQ & Layer-by-layer CNN inference and pre-processing in the PL, with the DPU as a baseline & Nguyen Viet Trung \\
+    Control & Ackermann model, Python simulation, embedded software & Steering limits, obstacle avoidance trajectory, safety layer, and sensor processing & Nguyen Hieu Trung \\
+    Remote monitoring & ESP32, MQTT, dashboard & Remote monitoring of vehicle status & Nguyen Hieu Trung \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \section{Thesis Organization}
 \label{sec:organization}
 
-\begin{itemize}[leftmargin=1.8em, itemsep=5pt]
-  \item \textbf{Chapter~2 -- Theoretical Background:} Reviews fundamental concepts and related work.
-  \item \textbf{Chapter~3 -- System Analysis and Design:} Presents requirements, system architecture, and component specifications.
-  \item \textbf{Chapter~4 -- System Implementation:} Details key algorithms, data pipelines, and software/hardware integration.
-  \item \textbf{Chapter~5 -- Experiments and Evaluation:} Describes the testbed, evaluation metrics, and comparative results.
-  \item \textbf{Chapter~6 -- Conclusion and Future Work:} Summarizes findings, discusses limitations, and outlines future directions.
+The rest of this thesis is organized into four chapters:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Chapter 2: Theoretical Background and Related Work:} Presents the theory used in this thesis and analyzes related studies to show what this project builds on and where it differs.
+  \item \textbf{Chapter 3: System Analysis and Design:} Presents the overall architecture and the detailed design of each block in the system.
+  \item \textbf{Chapter 4: System Implementation, Experiments, and Evaluation:} Describes how each block is implemented, and then presents the experimental setup, the results, and comparisons with the reviewed studies.
+  \item \textbf{Chapter 5: Conclusion and Future Work:} Summarizes the results against each objective, points out the remaining limitations, and outlines the plan for the next phase.
 \end{itemize}

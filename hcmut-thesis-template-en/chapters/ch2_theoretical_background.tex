@@ -1,10 +1,607 @@
 \chapter{Theoretical Background and Related Work}
 \label{ch:theoretical_background}
 
-\section{Core Concepts and Technologies}
+\section{AI Computer Vision Theoretical Background}
 \label{sec:core_concepts}
-% [TODO: Explain foundational theories, protocols, or models used in your project.]
 
-\section{Review of Related Work}
+\subsection{Convolutional Neural Networks (CNNs)}
+\label{sec:cnn}
+
+A Convolutional Neural Network (CNN) is a family of neural networks designed for grid-structured data such as images. It relies on two core ideas, namely local connectivity and weight sharing. With local connectivity, each output value depends only on a small window of the input. With weight sharing, the same filter slides across the entire image, so the number of parameters does not grow with the image size. A typical CNN stacks multiple blocks that contain convolution, normalization, activation, and pooling layers, as shown in Figure~\ref{fig:fig2_1}. The early layers extract simple local features, while the deeper layers combine them into more abstract features. All network weights are learned through backpropagation~\cite{ref7}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.70\textwidth]{graphics/AI_figure/figures/fig2_1_cnn_blocks.png}
+  \caption[Sequence of convolution, BatchNorm, ReLU, and max pooling blocks]{Sequence of convolution, BatchNorm, ReLU, and max pooling blocks. The feature map size decreases while the channel depth increases.}
+  \label{fig:fig2_1}
+\end{figure}
+
+\textbf{Convolution:} A feature map is represented as a tensor of size $H\times W\times C_{\mathrm{in}}$. A convolutional layer has $C_{\mathrm{out}}$ filters, and the $j$-th filter consists of $C_{\text{in}}$ kernels $K_{j,i}$ of size $K\times K$. Let ${\tilde{X}}_i$ denote the $i$-th input channel after padding $P$ rows and columns of zeros on each side, and let $S$ be the stride. The output at position $(h,w)$ is given by:
+\begin{equation}
+  Y_j(h,w)=\sum_{i=1}^{C_{\mathrm{in}}} \sum_{m=1}^K \sum_{n=1}^K {\tilde{X}}_i(S(h-1)+m,\, S(w-1)+n)\, K_{j,i}(m,n)+b_j
+  \label{eq:eq2_1}
+\end{equation}
+where $b_j$ is the bias of filter $j$. Formally, this operation is cross-correlation because the kernel is not flipped, but deep learning libraries still call it convolution. Furthermore, the output dimensions are determined by $K$, $P$, and $S$ as follows:
+\begin{equation}
+  H_{\mathrm{out}}=\left\lfloor \frac{H+2P-K}{S} \right\rfloor+1,\qquad W_{\mathrm{out}}=\left\lfloor \frac{W+2P-K}{S} \right\rfloor+1
+  \label{eq:eq2_2}
+\end{equation}
+When $S=1$, $K$ is odd, and $P=(K-1)/2$ (``same'' padding), the spatial size stays the same. In contrast, when $S=2$, each dimension decreases by about half.
+
+\textbf{ReLU, Max Pooling, and BatchNorm:} After convolution, a CNN uses activation, pooling, and normalization layers. First, ReLU adds non-linearity to the network, because stacking convolutional layers without it would equal a single linear operation:
+\begin{equation}
+  y=\max (0,\, x)
+  \label{eq:eq2_3}
+\end{equation}
+This operation only needs one comparison. However, its derivative is 0 when $x<0$, so a neuron that always receives negative inputs stops updating during training. Next, max pooling takes the largest value in each $k\times k$ window with stride $s$:
+\begin{equation}
+  y(h,w)=\max\limits_{(m,n)\in \mathcal{R}(h,w)}x(m,n)
+  \label{eq:eq2_4}
+\end{equation}
+where $R(h,w)$ is the pooling window. When $k=s=2$, the height and width are cut in half, while the number of channels remains the same. This layer has no parameters, provides approximate invariance to small shifts, and lowers the cost of later layers~\cite{ref7}. However, it loses the exact location of features. Finally, BatchNorm (BN) normalizes each channel output using batch statistics:
+\begin{equation}
+  \hat{x}=\frac{x-\mu_B}{\sqrt{\sigma_B^2+\epsilon }},\qquad y=\gamma \, \hat{x}+\beta
+  \label{eq:eq2_5}
+\end{equation}
+where $\mu_B$ and $\sigma_B^2$ are the channel mean and variance over the batch and all positions, $\epsilon$ is a small constant, and $\gamma$ and $\beta$ are learnable parameters. BN makes training more stable and helps the network converge faster~\cite{ref7}. During inference, $\mu_B$ and $\sigma_B^2$ are replaced by running averages, so BN becomes a fixed per-channel affine transform:
+\begin{equation}
+  y=a\, x+c,\qquad a=\frac{\gamma }{\sqrt{\sigma^2+\epsilon }},\qquad c=\beta -a\, \mu
+  \label{eq:eq2_6}
+\end{equation}
+Because of this, it can be folded into the preceding convolutional layer.
+
+\textbf{Computational Cost:} To evaluate the computation workload, one multiply-accumulate (MAC) consists of one multiplication and one addition. When converted to GOPS, one MAC is counted as two operations~\cite{ref5}. A $K\times K$ convolutional layer requires the following number of MACs and parameters:
+\begin{equation}
+  \mathrm{MAC}=K^2C_{\mathrm{in}}C_{\mathrm{out}}H_{\mathrm{out}}W_{\mathrm{out}},\qquad \mathrm{Params}=K^2C_{\mathrm{in}}C_{\mathrm{out}}+C_{\mathrm{out}}
+  \label{eq:eq2_7}
+\end{equation}
+Here, the parameter count does not depend on the image size, while the MAC count is proportional to the number of output pixels. Overall, convolution makes up most of the network's computational cost. In contrast, ReLU and pooling only need simple comparisons, and BN disappears once folded into convolution.
+
+\textbf{Advantages and Limitations:} Thanks to this design, CNNs use relatively few parameters and follow regular computation patterns, which supports parallel hardware execution. On the other hand, convolution requires many MACs and high memory bandwidth, and each output value only sees a local region of the input.
+
+\textbf{Rationale for Selection:} In this project, the system takes camera images as input, and core CNN operations such as multiply-accumulate, comparison, and pooling can be mapped onto an FPGA accelerator. Therefore, CNN serves as the foundation of our perception block.
+
+\subsection{Semantic Segmentation and Encoder--Decoder Architectures}
+\label{sec:segmentation}
+
+\textbf{Semantic Segmentation:} Semantic segmentation is the task of assigning each pixel the label of the object or region it belongs to~\cite{ref8}. Unlike image classification, its output must also include spatial localization. Specifically, the network takes an input image $x\in {\mathbb{R}}^{H\times W\times 3}$ and produces a score map $z\in {\mathbb{R}}^{H\times W\times K}$ for $K$ classes. Based on these scores, the predicted label at pixel $(i,j)$ is given by:
+\begin{equation}
+  \hat{y}(i,j)=\arg \max\limits_{k\in \{1,\ldots,K\}}z_k(i,j)
+  \label{eq:eq2_8}
+\end{equation}
+\textbf{FCN and Encoder--Decoder Architectures:} To solve this pixel-level task, the Fully Convolutional Network (FCN) replaces the fully connected layers of a classification network with convolutional layers. As a result, it accepts images of any size and returns a matching score map. However, the trade-off is that the output is smaller than the input, by up to 32 times. While downsampling expands the context to tell ``what'' is in the image, it loses spatial precision about ``where'' it is located.
+
+To address this limitation, the encoder--decoder architecture divides the network into two parts. The encoder gradually downsamples the input to learn high-level features, while the decoder upsamples the feature maps back to the original image size. There are three common ways to upsample a feature map by a factor of $r$. First, nearest-neighbor upsampling copies existing values, so it has no parameters and requires no multiplication:
+\begin{equation}
+  y_c(i,j)=x_c(\lfloor i/r\rfloor,\, \lfloor j/r\rfloor )
+  \label{eq:eq2_9}
+\end{equation}
+Second, bilinear interpolation computes each output value from four neighboring points. Third, transposed convolution upsamples the feature map using learnable filters. In addition, skip connections pass feature maps of the same resolution from the encoder to the decoder to recover fine details. They combine features using either element-wise addition in FCN or channel concatenation in U-Net:
+\begin{equation}
+  y=x_{\mathrm{up}}+x_{\mathrm{skip}},\qquad y=[x_{\mathrm{up}};\, x_{\mathrm{skip}}]
+  \label{eq:eq2_10}
+\end{equation}
+Here, $x_{\text{up}}\in {\mathbb{R}}^{H\times W\times C_u}$ is the upsampled map, and $x_{\text{skip}}\in {\mathbb{R}}^{H\times W\times C_s}$ is the encoder map of the same size. Element-wise addition requires $C_u=C_s$. In contrast, channel concatenation produces $C_u+C_s$ channels without any multiplication, but it increases the input channels of the next convolution to $C_{\text{in}}=C_u+C_s$. Therefore, the MAC count in Equation~\eqref{eq:eq2_7} increases accordingly.
+
+\textbf{U-Net:} Building on these ideas, U-Net combines the encoder and decoder into a symmetric U-shaped structure, as shown in Figure~\ref{fig:fig2_3}~\cite{ref9}. On the left side, the contracting path repeats two $3\times 3$ convolutions with ReLU followed by a $2\times 2$ MaxPool, and it doubles the channel count after each downsampling step. On the right side, the expansive path upsamples by $2\times$ and uses a $2\times 2$ convolution to halve the channels. Next, it concatenates the result with the matching feature map from the contracting path, and it applies two $3\times 3$ convolutions. Finally, a $1\times 1$ convolution produces the $K$ class score maps. At level $l$, where level 1 has the highest resolution and the original design uses $C=64$, the feature map size is:
+\begin{equation}
+  (H_l,\, W_l,\, C_l)=\left( \frac{H}{2^{\, l-1}},\, \frac{W}{2^{\, l-1}},\, C\cdot 2^{\, l-1} \right),\qquad l=1,\ldots,5
+  \label{eq:eq2_11}
+\end{equation}
+Because the original U-Net uses no padding, the encoder feature maps must be cropped before concatenation. However, when padding $P=1$ is applied, the spatial size stays unchanged.
+
+Table~\ref{tab:tab2_1} compares the key design choices of FCN and U-Net.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Comparison of FCN and U-Net.}
+  \label{tab:tab2_1}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.4cm} >{\raggedright\arraybackslash}p{5.4cm} >{\raggedright\arraybackslash}p{5.4cm}@{}}
+    \toprule
+    \textbf{Aspect} & \textbf{FCN} & \textbf{U-Net} \\
+    \midrule
+    Skip fusion & Adds score maps after $2\times$ upsampling & Concatenates channels at the same level \\
+    Upsampling & Transposed convolution with bilinear initialization & $2\times$ upsampling followed by $2\times 2$ convolution to halve channels \\
+    Encoder & Fine-tuned pre-trained classification network & Two $3\times 3$ convolutions + $2\times 2$ MaxPool, doubling channels \\
+    Output & Coarse (stride 32) without skip connections & Smaller than input in the original design due to no padding \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.60\textwidth]{graphics/AI_figure/figures/fig2_3_unet.png}
+  \caption{U-Net architecture.}
+  \label{fig:fig2_3}
+\end{figure}
+
+\textbf{Advantages and Limitations:} From a design perspective, U-Net offers clear benefits along with practical trade-offs. Its skip connections restore the spatial positions lost during downsampling, and the network can be trained with very few images~\cite{ref9}. On the other hand, encoder feature maps must remain in memory until the decoder uses them. Moreover, channel concatenation increases $C_{\text{in}}$ for the following convolutional layer.
+
+\textbf{Rationale for Selection:} Considering these strengths, U-Net is well suited for our perception task. It outputs pixel-level labels while keeping sharp boundaries through skip connections. At the same time, it only requires convolution, MaxPool, nearest-neighbor upsampling, and channel concatenation.
+
+\subsection{Receptive Field and Output Stride}
+\label{sec:receptive_field}
+
+\textbf{Receptive Field:} The receptive field (RF) of a unit is the input region that affects its output value. For dense prediction tasks, the RF must be large enough to cover the relevant area of the image~\cite{ref10}. Consider one spatial dimension, where $k_l$ and $s_l$ denote the filter size and stride of layer $l$. Let $r_l$ be the RF side length, and let $j_l$ be the distance between two adjacent units in layer $l$, both measured in input pixels. Starting with $r_0=j_0=1$, these values are updated as follows:
+\begin{equation}
+  r_\ell=r_{\ell -1}+(k_\ell-1)\, j_{\ell -1},\qquad j_\ell=j_{\ell -1}\, s_\ell
+  \label{eq:eq2_12}
+\end{equation}
+In this formulation, $2\times 2$ pooling corresponds to $k=s=2$, while $2\times$ nearest-neighbor upsampling corresponds to $k=1$ and $s=1/2$. As a result, stacking more layers increases the RF linearly, whereas downsampling increases it multiplicatively. Table~\ref{tab:tab2_2} illustrates this difference. Specifically, three $3\times 3$ convolutions interleaved with two pooling layers give $r=18$, while three convolutions without pooling only reach $r=7$.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Receptive field of an alternating sequence of $3\times 3$ convolutions and $2\times 2$ max pooling layers.}
+  \label{tab:tab2_2}
+  \begin{tabular}{@{}l c c c c c c@{}}
+    \toprule
+    \textbf{Layer} & \textbf{Input} & \textbf{Conv} & \textbf{Pool} & \textbf{Conv} & \textbf{Pool} & \textbf{Conv} \\
+    \midrule
+    $k$ & -- & 3 & 2 & 3 & 2 & 3 \\
+    $s$ & -- & 1 & 2 & 1 & 2 & 1 \\
+    $j$ & 1 & 1 & 2 & 2 & 4 & 4 \\
+    $r$ & 1 & 3 & 4 & 8 & 10 & 18 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Effective Receptive Field:} However, the theoretical RF only shows which input pixels can possibly affect an output unit. To measure the actual influence, Luo et al.~\cite{ref10} compute the derivative of the output with respect to each input pixel. They show that this distribution is roughly Gaussian, so the region with real impact, called the effective receptive field (ERF), covers only a part of the theoretical RF (Figure~\ref{fig:fig2_4}b). For $n$ convolutional layers with filter size $k$ and stride 1, the relation between ERF and theoretical RF is given by:
+\begin{equation}
+  \mathrm{ERF}=O\left( k\sqrt{n} \right),\qquad r_n=1+n(k-1),\qquad \frac{\mathrm{ERF}}{r_n}=O\left( \frac{1}{\sqrt{n}} \right)
+  \label{eq:eq2_13}
+\end{equation}
+Here, the first term is derived from Luo et al., and the middle term follows directly from Equation~\eqref{eq:eq2_12}. Thus, the theoretical RF grows linearly, while the ERF only grows with $\sqrt{n}$. On the other hand, downsampling increases the ERF significantly.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig2_4_receptive_field.png}
+  \caption[(a) Theoretical RF growing across each layer of the sequence. (b) ERF showing the impact of each input pixel on the center output]{(a) Theoretical RF growing across each layer of the sequence in Table~\ref{tab:tab2_2}. (b) ERF showing the impact of each input pixel on the center output for 5 and 20 stacked 3 $\times$ 3 convolutional layers, where the dashed box marks the theoretical RF.}
+  \label{fig:fig2_4}
+\end{figure}
+
+\textbf{Output Stride:} Closely related to downsampling is the output stride (OS), which is the ratio between the input image size and the output score grid size:
+\begin{equation}
+  \mathrm{OS}=\frac{H}{H_{\mathrm{out}}}=\frac{W}{W_{\mathrm{out}}}=j_L
+  \label{eq:eq2_14}
+\end{equation}
+where $j_L$ is the jump at the final layer from Equation~\eqref{eq:eq2_12}. Each cell in the output grid corresponds to an $\text{OS}\times \text{OS}$ block of input pixels. For example, a $640\times 320$ input image with an $80\times 40$ grid gives $\text{OS}=8$. A large OS makes the network cheaper because the MAC count in Equation~\eqref{eq:eq2_7} scales with the number of output pixels, and it also helps the RF grow faster. However, a larger OS produces a coarser grid, which makes boundaries less accurate. In contrast, keeping a high resolution makes the RF grow slowly and requires more MACs.
+
+\subsection{Loss Functions for Segmentation}
+\label{sec:loss_functions}
+
+\textbf{Softmax and Cross-Entropy:} The Softmax function converts the score vector of each pixel into a probability distribution over $K$ classes~\cite{ref7}:
+\begin{equation}
+  p_k(i,j)=\frac{e^{z_k(i,j)}}{\sum_{c=1}^K e^{z_c(i,j)}}
+  \label{eq:eq2_15}
+\end{equation}
+Let $g_k(i,j)\in \{0,1\}$ denote the one-hot ground-truth label, and let $\Omega$ be the set of pixels with valid labels. Pixels without reliable labels are excluded from $\Omega$. The average cross-entropy loss over these valid pixels is defined as:
+\begin{equation}
+  {\mathcal{L}}_{\mathrm{CE}}=-\frac{1}{|\Omega |}\sum_{(i,j)\in \Omega} \sum_{k=1}^K g_k(i,j)\log p_k(i,j)
+  \label{eq:eq2_16}
+\end{equation}
+\textbf{Label Smoothing:} With standard one-hot labels, the cross-entropy loss becomes small only when $p_y\to 1$, which pushes the output scores toward infinity. To prevent this issue, label smoothing replaces the one-hot label with a mix of the target label and a uniform distribution. Using a factor $\epsilon \in [0,1)$, the smoothed label and loss are given by:
+\begin{equation}
+  q_k=(1-\epsilon )\, g_k+\frac{\epsilon }{K},\qquad {\mathcal{L}}_{\mathrm{LS}}=-\frac{1}{|\Omega |}\sum_{(i,j)\in \Omega} \sum_{k=1}^K q_k\log p_k
+  \label{eq:eq2_17}
+\end{equation}
+The gradient with respect to $z_k$ is $p_k-q_k$. As a result, the output scores are not pushed to infinity, and the network becomes less overconfident.
+
+\textbf{Dice Loss:} While cross-entropy evaluates each pixel individually, the Dice coefficient measures the overlap between the predicted region $P$ and the ground-truth region $G$ as $\text{Dice}=\frac{2|P\cap G|}{|P|+|G|}$ (Figure~\ref{fig:fig2_5}a). For soft probability predictions, the score is computed separately for each class and then averaged:
+\begin{equation}
+  D_k=\frac{2\sum_\Omega p_kg_k+\epsilon_d}{\sum_\Omega p_k^2+\sum_\Omega g_k^2+\epsilon_d},\qquad {\mathcal{L}}_{\mathrm{Dice}}=1-\frac{1}{K}\sum_{k=1}^K D_k
+  \label{eq:eq2_18}
+\end{equation}
+where $\epsilon_d$ is a small constant. For two binary sets with Intersection over Union (IoU) defined as $J=\frac{|P\cap G|}{|P\cup G|}$, we have $\text{Dice}=\frac{2J}{1+J}$. Therefore, minimizing $1-\text{Dice}$ also increases IoU, which is the main evaluation metric. In addition, because each class is normalized by its own size, Dice loss handles class imbalance well. In practice, the two losses are often combined with a weight $\lambda$:
+\begin{equation}
+  \mathcal{L}={\mathcal{L}}_{\mathrm{CE}}+\lambda \, {\mathcal{L}}_{\mathrm{Dice}}
+  \label{eq:eq2_19}
+\end{equation}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig2_5_dice_label_smoothing.png}
+  \caption[(a) Dice overlap of predicted and ground-truth regions. (b) Label smoothing across all classes]{(a) Dice measures the overlap between the predicted region and the ground-truth region. (b) Label smoothing distributes a small portion of probability across all classes (K = 4, $\varepsilon$ = 0.1, illustrative values).}
+  \label{fig:fig2_5}
+\end{figure}
+
+\textbf{Advantages and Limitations:} Each loss component brings specific strengths and trade-offs. Cross-entropy has a clear probabilistic basis and simple gradients. However, classes with many pixels dominate smaller classes, and it does not directly optimize region overlap. Meanwhile, label smoothing reduces overconfidence, but it adds the smoothing factor $\epsilon$ as one more hyperparameter to tune. Finally, Dice loss does not need class weights. However, when a class is absent in a batch, $D_k$ depends only on $\epsilon_d$, which makes the gradient less stable.
+
+\textbf{Rationale for Selection:} Based on these properties, combining label-smoothed cross-entropy with Dice loss fits our segmentation task well. This combination provides stable pixel-level gradients while compensating for the imbalance between the road surface class and the rest of the image.
+
+\subsection{Knowledge Distillation}
+\label{sec:distillation}
+
+Training and deployment have very different requirements. Training can use a very large model, while deployment faces strict limits on latency and hardware resources. Knowledge distillation addresses this gap by transferring knowledge from a large model to a small model~\cite{ref11}. These two models are called the teacher network and the student network. Because distillation relies only on the teacher's output, the two networks do not need the same architecture. Moreover, the teacher can use operators that cannot run on the target hardware, because it runs only during training. A trained model also assigns probabilities to wrong answers, and the ratios between these probabilities show how the model generalizes. When the teacher's output distribution is used as a training target, it is called soft labels. Soft labels have higher entropy than hard labels, so they carry more information per sample.
+
+\textbf{Structure:} To perform distillation, two branches run on the same input image, as shown in Figure~\ref{fig:fig2_6}a. The teacher network stays frozen and runs only in inference mode to produce logits $z^T$. Meanwhile, the student network produces logits $z^S$, and it is the only branch that receives gradients. Both logit maps pass through a temperature-scaled softmax function and are compared using the Kullback--Leibler (KL) divergence. At the same time, the student output is compared against the ground-truth labels using the loss function in Equation~\eqref{eq:eq2_19}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.80\textwidth]{graphics/AI_figure/figures/fig2_6_knowledge_distillation.png}
+  \caption[Knowledge distillation. (a) Frozen teacher and student networks on the same image. (b) Temperature flattening the distribution]{Knowledge distillation. (a) The frozen teacher network and the student network process the same image. (b) Temperature flattens the distribution (illustrative logits z = [6, 3, 1, 0]).}
+  \label{fig:fig2_6}
+\end{figure}
+
+\textbf{Mathematical Formulation:} For a logit vector $z=(z_1,\ldots,z_K)$ and a temperature $T>0$, the temperature-scaled softmax is defined as~\cite{ref11}:
+\begin{equation}
+  q_k=\frac{\exp (z_k/T)}{\sum_j \exp (z_j/T)}
+  \label{eq:eq2_20}
+\end{equation}
+Here, $T=1$ gives the standard softmax, while a larger $T$ creates a flatter distribution. Let $p^T$ and $q^T$ denote the outputs of Equation~\eqref{eq:eq2_20} applied to the teacher and student logits, respectively. The Kullback--Leibler divergence measures how much $q$ deviates from $p$:
+\begin{equation}
+  D_{\mathrm{KL}}(p\| q)=\sum_k p_k\log \frac{p_k}{q_k}
+  \label{eq:eq2_21}
+\end{equation}
+Because $H(p,q)=H(p)+D_{\text{KL}}(p\| q)$ and $H(p^T)$ does not depend on the student parameters, minimizing the cross-entropy between the soft labels and the student output is equivalent to minimizing $D_{\text{KL}}(p^T\| q^T)$. The gradient with respect to the student logits is given by:
+\begin{equation}
+  \frac{\partial C}{\partial z_k}=\frac{1}{T}(q_k^T-p_k^T)
+  \label{eq:eq2_22}
+\end{equation}
+When $T$ is large, the gradient size drops by a factor of $1/T^2$. Therefore, the soft-label term is multiplied by $T^2$ so that its relative weight stays constant when $T$ changes. For semantic segmentation, this method is applied to every pixel, which is called pixel-wise distillation:
+\begin{equation}
+  {\mathcal{L}}_{\mathrm{KD}}=\frac{T^2}{|\Omega |}\sum_{i\in \Omega} D_{\mathrm{KL}}(p_i^T\| q_i^T),\qquad \mathcal{L}={\mathcal{L}}_{\mathrm{task}}+\beta \, {\mathcal{L}}_{\mathrm{KD}}
+  \label{eq:eq2_23}
+\end{equation}
+where $\Omega$ is the set of valid pixels as in Equation~\eqref{eq:eq2_16}, $L_{\text{task}}$ is Equation~\eqref{eq:eq2_19}, and $\beta >0$ is the distillation weight. Both logit maps must have the same spatial size, and after training, the student runs inference with $T=1$.
+
+\textbf{Transformer-Based Teacher:} Because the teacher runs only during training, it can use a Transformer architecture. The core of a Transformer is self-attention. Given a sequence of $N$ feature vectors linearly projected into $Q$, $K$, and $V$, self-attention is computed as~\cite{ref12}:
+\begin{equation}
+  \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left( \frac{QK^\top}{\sqrt{d_k}} \right)V
+  \label{eq:eq2_24}
+\end{equation}
+where $Q,K\in {\mathbb{R}}^{N\times d_k}$ and $V\in {\mathbb{R}}^{N\times d_v}$. Each output is a weighted sum of all positions, so every layer sees the whole image at a cost of $O(N^2)$. For example, SegFormer uses a hierarchical Transformer encoder called MiT to extract features from $1/4$ to $1/32$ resolution, and its variants from MiT-B0 to MiT-B5 differ in size. However, self-attention requires matrix multiplication between two feature tensors and a softmax operation. Since these operations lie outside the operator set of a compact accelerator, a Transformer is suitable only as a teacher network.
+
+\textbf{Advantages and Limitations:} Overall, knowledge distillation lets the student network learn from the teacher's full distribution without adding inference cost, and the deployed architecture stays unchanged. On the other hand, this method requires a strong teacher model. Furthermore, each training step takes extra memory and time, and the student's quality is limited by the teacher's performance.
+
+\textbf{Rationale for Selection:} Therefore, knowledge distillation fits this project well. It allows a small network built from simple operators to gain the knowledge of a large model without increasing inference cost.
+
+\subsection{Post-Training INT8 Quantization (PTQ)}
+\label{sec:ptq}
+
+Quantization maps real numbers to low-bit integers. Low-precision arithmetic provides higher throughput while reducing memory bandwidth and storage size~\cite{ref5}. Only uniform quantization allows direct computation in the integer domain. In particular, Post-Training Quantization (PTQ) calibrates the quantization parameters by running a trained network on a small sample set without extra training. As shown in Figure~\ref{fig:fig2_7}, the process includes folding BatchNorm into convolution, calibrating the ranges of weights and activations, quantizing weights and biases, computing integer convolution, and requantizing the result back to 8 bits.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.70\textwidth]{graphics/AI_figure/figures/fig2_7_int8_convolution.png}
+  \caption[FP32 convolution (left) and INT8 convolution (right)]{FP32 convolution (left) and INT8 convolution (right). The INT8 path accumulates into a 32-bit integer and requantizes the result to INT8 with an integer multiplication and a bit shift.}
+  \label{fig:fig2_7}
+\end{figure}
+
+\textbf{Symmetric Quantization:} To represent real values within a range $[-\alpha,\alpha ]$ using $b$-bit signed integers, symmetric quantization uses the following equations:
+\begin{equation}
+  S=\frac{\alpha }{2^{b-1}-1},\qquad q=\mathrm{clip}\left( \mathrm{round}\left( \frac{x}{S} \right),\, -(2^{b-1}-1),\, 2^{b-1}-1 \right),\qquad \hat{x}=S\, q
+  \label{eq:eq2_25}
+\end{equation}
+Here, $x$ is the real value, $q$ is the integer value, $\hat{x}$ is the dequantized value, and $S$ is the quantization step size. For INT8, the integer range is $[-127,127]$ and $S=\alpha /127$, while $-128$ is dropped to keep symmetry~\cite{ref6}. Inside this range, the rounding error is at most $S/2$, and values outside the range are clipped to $\pm \alpha$. Because the zero-point is 0, the real value 0 is represented exactly, which avoids the input-dependent terms needed in affine quantization.
+
+\textbf{Integer Convolution and Requantization:} Based on this format, convolution can be computed directly using integers. For output channel $o$, let the input have scale $S_x$ and the weights have scale $S_w[o]$. The bias is quantized with scale $S_xS_w[o]$ as follows:
+\begin{equation}
+  \mathrm{acc}[o]=\sum_j q_x[j]\, q_w[o,j]+q_b[o],\qquad q_b[o]=\mathrm{round}\left( \frac{b[o]}{S_xS_w[o]} \right)
+  \label{eq:eq2_26}
+\end{equation}
+In this equation, $j$ runs over all $C_{\text{in}}k_hk_w$ elements of the window, $q_x$ and $q_w$ are INT8 values, and $\text{acc}$ is an INT32 accumulator. A 32-bit accumulator is wide enough when $C_{\text{in}}k_hk_w\cdot {127}^2<2^{31}$. Next, the accumulated result is rescaled to the output scale $S_y$:
+\begin{equation}
+  q_y[o]=\mathrm{clip}(\mathrm{round}(M[o]\cdot \mathrm{acc}[o]),\, -127,\, 127),\qquad M[o]=\frac{S_xS_w[o]}{S_y}
+  \label{eq:eq2_27}
+\end{equation}
+Since $M[o]$ depends only on the scales, it can be computed in advance. Furthermore, $M=2^{-n}M_0$ with $M_0\in [0.5,1)$ and store $M_0$ as an integer $M_{0,\text{int}}=\text{round}(2^{31}M_0)\geq 2^{30}$. As a result, multiplying by $M$ becomes an integer multiplication and a bit shift:
+\begin{equation}
+  q_y\approx \mathrm{clip}((\mathrm{acc}\cdot M_{0,\mathrm{int}}+2^{s-1})\gg s,\, -127,\, 127),\qquad s=31+n
+  \label{eq:eq2_28}
+\end{equation}
+The product $\text{acc}\cdot M_{0,\text{int}}$ requires 64 bits. Adding $2^{s-1}$ before shifting performs round-to-nearest with ties rounded up, while the rounding method for negative numbers is a design choice.
+
+\textbf{Granularity, BatchNorm Folding and Other Operators:} In Equation~\eqref{eq:eq2_26}, the weight scale $S_w[o]$ depends only on the output channel $o$, so it can be moved outside the sum. Therefore, weights use per-channel scaling, whereas activations use per-tensor scaling. Per-channel scaling prevents channels with small ranges from using only a few integer levels. Before quantization, BatchNorm in Equation~\eqref{eq:eq2_6} is folded into the weights and biases of the preceding convolutional layer:
+\begin{equation}
+  w'=a\, w,\qquad b'=a\, b+c
+  \label{eq:eq2_29}
+\end{equation}
+This step makes weight ranges differ more across channels because $a$ varies by channel. For other network layers, because $q\mapsto \mathrm{Sq}$ is strictly increasing, MaxPool and nearest-neighbor upsampling keep the same scale. Channel concatenation causes no quantization loss when all inputs and the output share the same quantization parameters. Finally, ReLU can be fused into the lower bound of the clipping operation in Equation~\eqref{eq:eq2_27}.
+
+\textbf{Calibration:} After BatchNorm folding, calibration chooses the clipping bound $\alpha$ for each tensor~\cite{ref5}:
+\begin{equation}
+  \alpha_w[o]=\max\limits_i|w'[o,i]|,\qquad \alpha_x={\mathrm{Percentile}}_p(|x|)
+  \label{eq:eq2_30}
+\end{equation}
+For activations, the $p$-th percentile clips outliers on an unlabeled calibration set. Choosing $\alpha$ involves a clear trade-off, because increasing $\alpha$ reduces clipping error while increasing rounding error.
+
+\textbf{Power-of-Two Scaling:} To simplify hardware design further, all scales can take the form $S=2^{-f}$, where $f$ is an integer. In this case, the requantization multiplier is also a power of two:
+\begin{equation}
+  M=\frac{S_xS_w}{S_y}=2^{-(f_x+f_w-f_y)}
+  \label{eq:eq2_31}
+\end{equation}
+Thus, requantization becomes only a bit shift. However, rounding a threshold $t$ up to $2^{\lceil{\log}_2t\rceil}$ can double the bound $\alpha$, so only half of the integer range is used. The Vitis AI quantizer, which this thesis uses for the DPU, applies 8-bit per-tensor symmetric quantization with power-of-two scales by default.
+
+\textbf{Advantages and Limitations:} Overall, PTQ makes the model 4 times smaller and runs entirely on integers without retraining or labeled data. On the other hand, rounding and clipping errors are not compensated during training, and tensors with large outliers lose more accuracy. In addition, after ReLU, symmetric quantization uses only the upper half of the integer range.
+
+\textbf{Rationale for Selection:} Based on these properties, post-training INT8 quantization converts our trained network to integer arithmetic without retraining, which fits integer-based hardware accelerators well.
+
+\section{FPGA Theoretical Background}
+\label{sec:fpga_background}
+
+\subsection{Hough Transform}
+\label{sec:fpga-theory-hough}
+
+Table~\ref{tab:fpga-hough-ex} illustrates this voting mechanism on a $6 \times 6$
+binary edge map (top-left origin for simplicity, which differs from
+Equation~\eqref{eq:fpga-hough-centre} only by a $\theta$-dependent offset) with
+three collinear edge pixels at $(1, 1)$, $(3, 3)$, and $(5, 5)$. Evaluating
+Equation~\eqref{eq:fpga-hough-norm} (rounded to the nearest integer) at four
+angles shows all three pixels coinciding at $(\theta = 135^\circ, \rho = 0)$,
+producing the peak $\text{acc}[135^\circ][0] = 3$ while all other cells receive
+at most one vote.
+
+\begin{table}[H]
+    \centering
+    \caption{Hough voting example for a $6 \times 6$ binary edge map with three collinear edge pixels (left) and the resulting $\rho$ values (right).}
+    \label{tab:fpga-hough-ex}
+    \small
+    \begin{minipage}[c]{0.40\textwidth}
+        \centering
+        $\setlength{\arraycolsep}{4pt}
+        \begin{array}{c|cccccc}
+                   & \mathbf{0} & \mathbf{1} & \mathbf{2} & \mathbf{3} & \mathbf{4} & \mathbf{5} \\ \hline
+        \mathbf{0} & 0 & 0 & 0 & 0 & 0 & 0 \\
+        \mathbf{1} & 0 & \textcolor{red}{\mathbf{1}} & 0 & 0 & 0 & 0 \\
+        \mathbf{2} & 0 & 0 & 0 & 0 & 0 & 0 \\
+        \mathbf{3} & 0 & 0 & 0 & \textcolor{red}{\mathbf{1}} & 0 & 0 \\
+        \mathbf{4} & 0 & 0 & 0 & 0 & 0 & 0 \\
+        \mathbf{5} & 0 & 0 & 0 & 0 & 0 & \textcolor{red}{\mathbf{1}}
+        \end{array}$
+    \end{minipage}\hfill
+    \begin{minipage}[c]{0.56\textwidth}
+        \centering
+        \renewcommand{\arraystretch}{1.2}
+        \begin{tabular}{c c c c c}
+            \toprule
+            \textbf{Edge pixel} & \multicolumn{4}{c}{\textbf{Computed $\rho$ at $\theta$}} \\
+            \cmidrule(lr){2-5}
+            $(x, y)$ & $0^\circ$ & $45^\circ$ & $90^\circ$ & $135^\circ$ \\
+            \midrule
+            $(1, 1)$ & $1$ & $1$ & $1$ & $\mathbf{0}$ \\
+            $(3, 3)$ & $3$ & $4$ & $3$ & $\mathbf{0}$ \\
+            $(5, 5)$ & $5$ & $7$ & $5$ & $\mathbf{0}$ \\
+            \bottomrule
+        \end{tabular}
+    \end{minipage}
+\end{table}
+
+\section{Control \& Embedded System Theoretical Background}
+\label{sec:control_background}
+
+\begingroup\sloppy
+\subsection{Ackermann Steering Geometry}
+\label{sec:steering-ackermann}
+
+\subsubsection{Circular Motion}
+The derivation uses the instantaneous rotation of the vehicle as the starting point~\cite{scheffe2020}. In ideal rolling motion the vehicle has a common instantaneous turning center, which lies on the extension of the rear axle. The distance from this center to a selected point determines its instantaneous turning radius.
+
+\textbf{Mathematical principle: Circular arc length and angular velocity.} For a point moving on a circle of fixed radius \(R\), the arc length is \(R\theta\), where \(\theta\) is the swept angle in radians. Differentiation with respect to time gives the tangential velocity \(R d\theta /dt\). At an instant of planar rigid-body rotation the same tangential relation applies using the instantaneous radius.
+
+Let \(\omega = d\theta /dt\) represent the angular velocity. The relation used in the derivation is
+
+\begin{equation}
+v=\omega R,\qquad \omega=\frac{v}{R}.
+\label{eq:steering-original-1}
+\end{equation}
+For the positive-turn configuration in the derivation, \(v\) is the tangential speed and \(\omega\) is positive. A speed is measured along the tangent to a circle, whereas \(R\) is measured along the radius, perpendicular to the velocity. All subsequent radius calculations initially follow that positive-turn configuration.
+
+\subsubsection{Ackermann Relationship between Radius and Steering}
+The equivalent steering angle \(\gamma\) is the angle between the longitudinal body axis and the velocity direction at the front axle midpoint. The geometric premise of Ackermann steering is that the rolling directions of the wheels are consistent with rotation around a common center. The rear wheels are aligned with the body; consequently the line from the turning center to \(O\) is perpendicular to \(OA\).
+
+\textbf{Mathematical principle: Right-triangle trigonometry.} The tangent of an acute angle equals the opposite side divided by the adjacent side. Since the velocity at \(A\) is perpendicular to the radius to \(A\), the angle between the radius to \(A\) and the rear axle extension equals the steering angle \(\gamma\). The opposite and adjacent sides of this triangle are \(L\) and \(R_{O}\), respectively.
+
+\begin{equation}
+\tan\gamma=\frac{L}{R_O}\quad\Longleftrightarrow\quad R_O=\frac{L}{\tan\gamma}.
+\label{eq:steering-original-2}
+\end{equation}
+For the same wheelbase, a larger positive steering angle gives a smaller turning radius. When the steering angle tends to zero, the turning radius tends to infinity and the motion approaches a straight line. Equation \eqref{eq:steering-original-2} is therefore a relation for a nonzero turn, not an instruction to divide by zero at straight motion.
+
+\subsubsection{Common Angular Velocity of a Rigid Body}
+The body of the vehicle is treated as rigid, meaning that the distances and relative orientations between its fixed points do not change. When the body rotates, every point undergoes the same angular displacement over the same time interval. Thus, the angular velocity is common to all vehicle points:
+
+\begin{equation}
+\omega_O=\omega_I=\omega_{\mathrm{point}}.
+\label{eq:steering-original-3}
+\end{equation}
+The common angular velocity should not be confused with the wheel rotation rate around the wheel axle or the tangential speed of a reference point. Equation \eqref{eq:steering-original-1} shows that two points with the same body angular velocity but different radii have different tangential speeds. This is the reason why the measured velocity at \(O\) cannot simply be assigned to point \(I\) during a turn.
+
+\subsubsection{Turning Radius at Point I}
+\textbf{Mathematical principle: Pythagorean theorem.} In a right triangle, the square of the hypotenuse is the sum of the squares of the two perpendicular sides. Here \(R_{O}\) is perpendicular to \(OI = l_{I}\), because the instantaneous center lies on the rear axle extension. The hypotenuse of the triangle is \(R_{I}\).
+
+Applying the theorem gives
+
+\[
+\begin{aligned}
+R_I^2&=R_O^2+l_I^2\\ &=\left(\frac{L}{\tan\gamma}\right)^2+l_I^2.
+\end{aligned}
+\]
+The first step is a geometric relation, whereas the second step substitutes the Ackermann relationship \eqref{eq:steering-original-2}. To express the result in a form that can be divided by \(R_{O}\), factor out the square of \(L/ \tan \gamma\):
+
+\[
+\begin{aligned}
+R_I^2&=\left(\frac{L}{\tan\gamma}\right)^2\left[1+\frac{l_I^2}{(L/\tan\gamma)^2}\right]\\ &=\left(\frac{L}{\tan\gamma}\right)^2\left[1+\left(\frac{l_I}{L}\tan\gamma\right)^2\right].
+\end{aligned}
+\]
+Taking the positive square root for the positive-turn case leads to
+
+\begin{equation}
+R_I=\frac{L}{\tan\gamma}\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.
+\label{eq:steering-original-5}
+\end{equation}
+The factor under the square root is dimensionless: \(l_{I}\) and \(L\) are both lengths and the tangent of an angle is dimensionless. Therefore the result has the required unit of length. Also, \(R_{I} > R_{O}\) for \(l_{I} >\) 0, consistent with point \(I\) being further away from the turning center.
+
+\subsection{Taylor and Maclaurin Series}
+\label{sec:steering-taylor}
+
+The exact relationships derived in Section~\ref{sec:steering-kinematics} include tangent, inverse tangent and square-root functions~\cite{scheffe2020}. These nonlinear functions accurately describe the ideal geometry, but the derivation seeks a simpler mathematical description around the straight-driving condition \(\gamma=0\). A polynomial approximation is useful here because its coefficients can be related directly to the geometry of the vehicle and to the steering conversion coefficient introduced later.
+
+\textbf{Mathematical principle: Taylor's theorem.} A sufficiently differentiable function can be represented near a chosen expansion point by a polynomial whose coefficients depend on the derivatives at that point, together with a remainder. Matching the function value and its successive derivatives at the expansion point makes the polynomial locally approximate the original function.
+
+The third-degree Taylor polynomial is
+
+\[
+\begin{aligned}
+f(x)\approx f(a)&+f'(a)(x-a)+\frac{f''(a)}{2!}(x-a)^2\\ &+\frac{f'''(a)}{3!}(x-a)^3.
+\end{aligned}
+\]
+Here \(a\) is the expansion point, \(f^{(n)} ( a\)) is the \(n\)th derivative at that point and \(n\)! is the factorial. The constant term matches the function value; the first-order term matches its local slope; higher terms describe how the slope and curvature vary. This representation is an approximation when the higher-order remainder is omitted.
+
+\textbf{Mathematical principle: Maclaurin series.} The Maclaurin series is the special case of Taylor expansion with expansion point \(a\) = 0. It is appropriate for the present problem because zero steering angle represents straight motion.
+
+Substituting \(a\) = 0 gives
+
+\[
+f(x)\approx f(0)+f'(0)x+\frac{f''(0)}{2!}x^2+\frac{f'''(0)}{3!}x^3.
+\]
+The order of an approximation is the highest retained power of the expansion variable. Throughout the following derivation, angles must be expressed in radians. A Taylor approximation is local; its accuracy cannot be assumed for every possible steering angle.
+
+\subsubsection{First-Order Approximation of the Tangent}
+Let \(f(x)=\tan x\). Its value and first derivative at the origin are
+
+\[
+f(0)=0,\quad f'(x)=\sec^2x,\quad f'(0)=1.
+\]
+The first-order Maclaurin polynomial is therefore 0 + 1 \(\cdot x\), giving
+
+\[
+\tan x\approx x.
+\]
+The tangent function is odd, meaning that \(\tan(-x)=-\tan x\). Consequently its expansion about zero contains only odd powers, and the first omitted power is cubic: \(\tan x=x+O(x^3)\). The notation \(O(x^3)\) describes the order of the remainder near zero; it is not an independently selected numerical correction coefficient.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=10,viewport=67.5 565.890 528.5 711.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{The tangent function and its first-order Maclaurin approximation. The curves coincide at the origin and have the same slope there.}
+  \label{fig:steering-original-6.1}
+\end{figure}
+
+\subsubsection{First-Order Approximation of the Square Root}
+The second example is \(f(x)=\sqrt{1+x}=(1+x)^{1/2}\). Applying the power rule and chain rule gives
+
+\[
+f'(x)=\frac{1}{2}(1+x)^{-1/2}.
+\]
+Evaluating these expressions at the expansion point gives
+
+\[
+f(0)=1,\qquad f'(0)=\frac12.
+\]
+The first-order Maclaurin polynomial becomes
+
+\[
+\sqrt{1+x}\approx 1+\frac{x}{2}.
+\]
+The constant term is one because the square root at zero is one. The factor \(1/2\) is obtained from the derivative rather than introduced as an empirical coefficient. For small \(x\), the omitted remainder is \(O(x^2)\). This distinction is important in the velocity derivation, where the input to the square root is itself proportional to the square of the steering angle.
+\par\endgroup
+
+\section{Related Work}
 \label{sec:related_work}
-% [TODO: Compare existing papers/systems and highlight the gaps your thesis addresses.]
+
+\subsection{Related Work in AI and Computer Vision}
+\label{sec:related_ai}
+
+This section reviews three studies that address drivable area segmentation from camera images and report results on the BDD100K dataset. Specifically, YOLOP and HybridNets are two multi-task networks evaluated on GPUs, while Tatar and Bayar deploy a multi-task network on the Kria KV260. In BDD100K, drivable area labels are divided into two types, namely the directly drivable lane (current lane) and alternative lanes that the vehicle can switch to. As a reference, the baseline model DRN-D-22 achieves 79.4\% mIoU and 63.3\% mIoU for these two types, respectively~\cite{ref4}.
+
+\subsubsection{YOLOP}
+\label{sec:yolop}
+
+YOLOP solves object detection, drivable area segmentation, and lane line detection at the same time using one shared encoder and three decoders. The shared encoder is CSPDarknet with an SPP and FPN neck, as shown in Figure~\ref{fig:fig2_8}. Its drivable area head upsamples features with nearest-neighbor interpolation and trains with cross-entropy loss, while merging the two drivable area types into a single class. The network takes $640\times 384$ input images and is evaluated on 10,000 validation images~\cite{ref13}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.65\textwidth]{graphics/AI_figure/figures/fig2_8_yolop.png}
+  \caption[YOLOP architecture with one shared encoder and three decoders.]{YOLOP architecture with one shared encoder and three decoders. Adapted from~\cite{ref13}.}
+  \label{fig:fig2_8}
+\end{figure}
+
+\textbf{Results and Limitations:} YOLOP achieves 91.5\% drivable area mIoU at 41 FPS on a GTX TITAN Xp, which outperforms PSPNet (89.6\%), MultiNet (71.6\%), and DLT-Net (71.3\%). It also runs at 23 FPS on a Jetson TX2. Moreover, an ablation study shows that training only the drivable area head reaches 92.0\% mIoU in 14.8 ms per frame, whereas the full multi-task model achieves 91.5\% mIoU in 24.4 ms for all three tasks. As a result, the network pays extra computational cost for the other two tasks. In addition, it does not separate the current lane from alternative lanes, and the paper reports neither quantization nor FPGA results.
+
+\textbf{Comparison with This Thesis:} In contrast, this thesis focuses only on drivable area segmentation, so it avoids the extra cost of multi-task processing. Furthermore, our model separates the ego lane from the adjacent lane, and we report INT8 results measured directly on the KV260.
+
+\subsubsection{HybridNets}
+\label{sec:hybridnets}
+
+Similar to YOLOP, HybridNets solves the same three tasks on BDD100K with an input size of $640\times 384$~\cite{ref14}. As shown in Figure~\ref{fig:fig2_9}, it uses an ImageNet-pretrained EfficientNet-B3 encoder and a BiFPN neck to fuse features in both directions. A single segmentation head predicts three classes, namely background, drivable area, and lane lines. This head combines multi-scale features at $1/4$ resolution, restores them to the input image size, and trains with a combination of Tversky and Focal losses. Internally, EfficientNet relies on MBConv blocks with squeeze-and-excitation modules and the SiLU activation function.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.75\textwidth]{graphics/AI_figure/figures/fig2_9_hybridnets.png}
+  \caption[HybridNets architecture with encoder, detection head, and segmentation head]{HybridNets architecture with the encoder (backbone and neck), the detection head, and the segmentation head. Adapted from~\cite{ref14}.}
+  \label{fig:fig2_9}
+\end{figure}
+
+\textbf{Results and Limitations:} HybridNets contains 12.83 million parameters and requires 15.6 GFLOPs, compared to 7.9 million parameters and 18.6 GFLOPs for YOLOP. On an NVIDIA V100 in FP16 with batch size 1 and excluding pre-processing and post-processing, its latency is 37 ms versus 52 ms for YOLOP. However, its drivable area mIoU is 90.5\%, which is 1 percentage point lower than YOLOP, because its main strength lies in object detection (77.3\% mAP50). At intersections, the model also misclassifies the opposite side of the road as drivable area in some cases. Furthermore, the paper reports no quantization or FPGA results, and not all hardware accelerators support SiLU and squeeze-and-excitation blocks. For instance, a study deploying YOLOv5 on the Versal VCK190 DPU had to replace SiLU with LeakyReLU~\cite{ref5}.
+
+\textbf{Comparison with This Thesis:} Unlike HybridNets, this thesis avoids heavy backbones and necks such as EfficientNet-B3 and BiFPN. Instead, we keep only the drivable area head and report INT8 results measured directly on the board.
+
+\subsubsection{Tatar and Bayar: FPGA Deployment}
+\label{sec:tatar}
+
+Moving from GPUs to edge hardware, Tatar and Bayar run a multi-task ADAS network on the Kria KV260. Their model handles object detection, semantic segmentation, drivable area segmentation, and lane detection. It uses a shared ResNet-based encoder, while the drivable area branch applies dilated convolutions and passes encoder features to the decoder. For drivable area segmentation, the network is trained on BDD100K with three classes and a $512\times 320$ input size. As illustrated in Figure~\ref{fig:fig2_10}, it is quantized to INT8 using quantization-aware training (QAT) and compiled for the DPUCZDX8G. Meanwhile, the ARM processor handles color conversion and resizing for $1920\times 1080$ camera frames~\cite{ref15}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.45\textwidth]{graphics/AI_figure/figures/fig2_10_tatar_pipeline.png}
+  \caption[System pipeline of Tatar and Bayar on the KV260 DPU]{System pipeline of Tatar and Bayar, with PC training, QAT, DPU compilation, ARM pre- and post-processing, and inference on the KV260 B4096 DPU. Adapted from~\cite{ref15}.}
+  \label{fig:fig2_10}
+\end{figure}
+
+\textbf{Results and Limitations:} For drivable area segmentation, the model reaches 83.78\% mIoU in FP32 and 82.65\% in INT8, which is a drop of 1.13 percentage points. At the same time, memory usage decreases from 69.76 MB to 63.3 MB. Running on a B4096 DPU at 275 MHz, the system achieves 22.15 FPS at 7.19 W and uses 44.8\% of the FPGA resources. However, its accuracy is about 8 to 9 percentage points lower than the GPU networks, although they cannot be compared directly (see Section~\ref{sec:research_gap}). In addition, the multi-task network is large, and FPS is measured across multiple threads on the PS without reporting single-frame latency. Note also that the accuracy numbers in the paper's main text (82.63\% and 81.56\%) differ from Table 5, so this section uses the values from Table 5. Figure~\ref{fig:fig2_11} illustrates their segmentation outputs at night and in daytime.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig2_11_tatar_results.png}
+  \caption[Drivable area segmentation results of Tatar and Bayar on (a) a summer night and (b) a daytime scene]{Drivable area segmentation results of Tatar and Bayar on (a) a summer night and (b) a daytime scene. Red and blue mark the two drivable area types. Adapted from~\cite{ref15}.}
+  \label{fig:fig2_11}
+\end{figure}
+
+\textbf{Comparison with This Thesis:} This work is the closest to our project because both deploy INT8 models on the KV260. However, their system uses a heavy multi-task network trained with QAT. In contrast, this thesis builds a lighter, segmentation-only network with post-training quantization, and it reports single-frame latency measured directly on the board.
+
+\subsubsection{Summary and Research Gap}
+\label{sec:research_gap}
+
+Table~\ref{tab:tab2_3} summarizes the key features, results, and limitations of the three reviewed studies.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Summary of the three related works.}
+  \label{tab:tab2_3}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.0cm} >{\raggedright\arraybackslash}p{2.0cm} >{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{3.2cm}@{}}
+    \toprule
+    \textbf{Study} & \textbf{Approach} & \textbf{Dataset / Hardware} & \textbf{Results} & \textbf{Limitations} \\
+    \midrule
+    YOLOP & Multi-task, GPU & BDD100K 640$\times$384, TITAN Xp and Jetson TX2 & 91.5\% mIoU, 41 FPS (drivable-only: 92.0\%, 14.8 ms) & 24.4 ms/frame for multi-task, merged drivable classes, no INT8 or FPGA results \\
+    HybridNets & Multi-task, GPU & BDD100K 640$\times$384, V100 FP16 & 90.5\% mIoU, 12.83M params, 37 ms & Heavy backbone, errors at intersections, no INT8 or FPGA results \\
+    Tatar \& Bayar & Multi-task, FPGA/DPU & BDD100K 512$\times$320, KV260, DPU B4096 & 82.65\% mIoU (INT8, QAT), 22.15 FPS, 7.19 W & 63.3 MB network, FPS measured over several threads, text and table values differ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Comparing these studies reveals several clear patterns. First, all three rely on multi-task networks, even though the YOLOP ablation shows that a dedicated drivable area head is both faster and more accurate. Second, the only network deployed on the KV260 reaches 82.65\% mIoU in INT8, which is lower than the 90\% to 92\% range of the two GPU models. However, because these studies define their classes differently, this gap cannot be attributed to quantization alone. Finally, none of these papers reports the end-to-end single-frame latency from camera input to segmentation mask measured on an FPGA, which is the key constraint for the vehicle control loop. Therefore, this thesis addresses this research gap by building a segmentation-only drivable area network that is light enough for post-training INT8 quantization and deployment on the KV260. In addition, we measure and report both accuracy and single-frame latency directly on the board.
+
+\subsection{Related Work in FPGA}
+\label{sec:related_fpga}
+
+Several studies have placed lane detection stages on an FPGA. This section reviews four of them, namely Alshemi et al.~\cite{alshemi2022}, Guo and Wu~\cite{guo2023}, Lam~\cite{lam2024}, and Yun and Park~\cite{yun2024}. Table~\ref{tab:fpga-res-related} in Section~\ref{sec:fpga-res-related} lists their devices, stages, image sizes, clock frequencies, and timing results.
+
+Alshemi et al.~\cite{alshemi2022} compare a GPU and an FPGA for lane detection. Their design runs on a ZC706 board at 100 MHz and covers Sobel filtering, binarization, and the Hough transform on $512 \times 512$ images. It takes 2.62 ms from the first pixel to the Hough matrix. However, the peaks of this matrix are still found in MATLAB. Guo and Wu~\cite{guo2023} focus on edge detection instead. They implement an improved Canny algorithm with Otsu thresholding on a Cyclone IV E device. Their design processes a $512 \times 512$ image in 1.231 ms at 50 MHz, but it has no Hough transform and its timing comes from simulation.
+
+Lam~\cite{lam2024} targets a VC707 board with a design that combines a Sobel filter, the Hough transform, and the inverse Hough transform. The design handles $1024 \times 1024$ images in 4.19 ms at 250 MHz, and this result also comes from Vivado simulation. Yun and Park~\cite{yun2024} describe a Canny and Hough design in VHDL for a DE1-SoC board. They count clock cycles on the board at 100 MHz, which gives 12.53 ms for a $1028 \times 720$ frame (3.31 ms plus 9.22 ms).
+
+These works share the same idea of moving edge detection, and in most cases the Hough transform, into hardware to shorten the processing time. However, they differ in several ways. The image sizes and clock frequencies are not the same, so frame times cannot be compared directly. Therefore, Table~\ref{tab:fpga-res-related} also gives the time per pixel, which ranges from 4.00 to 16.93 ns. In addition, only Yun and Park report cycle counts measured on the board, while Guo and Wu and Lam report simulation results. Finally, Guo and Wu have no Hough transform, and Alshemi et al. leave the peak selection outside the hardware.
+
+This comparison shows a clear gap. Among the four works, none measures the whole chain from the RGB input to the final Hough peaks on a real board. This thesis fills the gap on the KV260. It combines grayscale conversion, Sobel, non-maximum suppression with Otsu thresholding, hysteresis, and Hough peak detection into one pipeline that keeps the top 16 peaks. The whole chain, including the AXI DMA transfer, is measured on the board for $1280 \times 720$ frames and is checked bit by bit against golden models (Section~\ref{sec:fpga_implementation}).
+
+\subsection{Related Work in Control \& Embedded System}
+\label{sec:related_control}
+
+Control research for model-scale vehicles covers vehicle models, steering limits, and path generation. This section reviews four works that relate directly to the control part of this thesis.
+
+Scheffe et al.~\cite{scheffe2020} present the $\mu$Car, a 1:18 model-scale vehicle with Ackermann steering geometry, built for research and education. Their work covers Ackermann vehicle modeling, the small-angle approximation, discretization, and parameter identification. Therefore, it is a reference for the Ackermann model in Section~\ref{sec:steering-ackermann} and for the coefficient fitting in Section~\ref{sec:steering-identification}.
+
+Vörös et al.~\cite{voros2023} analyze the nonlinear dynamics of path-following control for passenger cars. Their model includes tire deformation, steering dynamics, feedback delay, and controller saturation. This work is relevant to the hard saturation of the steering angle and to the speed-dependent steering limit in Section~\ref{sec:steering-bounding}. Polack et al.~\cite{polack2018} combine a 10 Hz motion planner, based on a kinematic bicycle model predictive controller, with a 100 Hz closed-loop PID controller. Their main idea is to limit the steering angle according to the speed, which keeps the kinematic bicycle model valid at all times. They test the architecture in a high-fidelity simulation on a track with small curve radius, with and without obstacles. This idea is the closest to the steering bound in Section~\ref{sec:steering-bounding}.
+
+Werling et al.~\cite{werling2010} generate trajectories for dynamic street scenarios in a Frenét frame. Their method uses polynomial trajectories for driving maneuvers. This thesis uses a similar idea in Section~\ref{sec:steering-quintic}, but it derives its own spatial quintic polynomial from the stated endpoint conditions.
+
+These works treat vehicle models, steering limits, and path generation separately. This thesis combines the three parts in one design for a small vehicle. The design also differs in how it is verified. All results in Section~\ref{sec:control_implementation} come from numerical simulation with a kinematic model and assumed parameters, and the algorithms have not run on the vehicle yet. Therefore, the vehicle tests in Phase 2 are needed to confirm these results (Section~\ref{sec:control-future}).

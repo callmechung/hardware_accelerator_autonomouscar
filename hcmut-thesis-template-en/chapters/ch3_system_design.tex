@@ -1,14 +1,1478 @@
 \chapter{System Analysis and Design}
 \label{ch:system_design}
 
-\section{Functional and Non-Functional Requirements}
-\label{sec:requirements}
-% [TODO: List system requirements, constraints, and assumptions.]
+\section{System Overview}
+\label{sec:system_overview}
 
-\section{Overall System Architecture}
-\label{sec:overall_architecture}
-% [TODO: Present high-level architecture diagram, component interactions, and data flow.]
+\subsection{Design Objectives}
+\label{sec:design_objectives}
 
-\section{Detailed Component Design}
-\label{sec:component_design}
-% [TODO: Specify database schemas, API contracts, models, or hardware schematics.]
+The system is a miniature autonomous vehicle that perceives the road with one front-facing camera and runs all processing on a Kria KV260 board. The design targets three goals at the same time:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Real-time performance:} Achieve 30 frames per second, meaning each frame takes at most 33.3 ms from capture to output.
+  \item \textbf{Accuracy:} Match the level of the related works in Section~\ref{sec:related_work} (YOLOP, HybridNets, and Tatar and Bayar), with measured results compared in Chapter 4.
+  \item \textbf{Hardware efficiency:} Use fewer parameters and multiply-accumulate operations (GMAC) than the reference networks, and run in INT8 on the accelerator to fit within the KV260 resources.
+\end{itemize}
+
+These three goals pull against each other because a smaller network is harder to keep accurate. Therefore, we design a custom network within the accelerator's operator set and apply knowledge distillation to recover accuracy.
+
+\subsection{Overall Architecture and System Data Flow}
+\label{sec:system_data_flow}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig3_1_system_overview.png}
+  \caption[Overall system block diagram]{Overall system block diagram. Dashed blocks are planned and not yet integrated.}
+  \label{fig:fig3_1}
+\end{figure}
+
+As shown in Figure~\ref{fig:fig3_1}, the front camera captures a 1280 $\times$ 720 RGB frame, and this frame enters two perception branches on the KV260. The AI branch pre-processes the frame on the PS, runs FSNet B2 on the CNN accelerator in the PL, and packs the result into a perception packet on the PS. In Phase 1, this accelerator is the Xilinx DPU B4096, which serves as a baseline. The lane branch runs a classical lane detection pipeline in the PL, and the PS then selects the ego lane and outputs its lane state. Because the PL holds only one bitstream at a time, the two branches have not yet run together on the board.
+
+The outputs of both perception branches go to the control layer in the control and embedded subsystem. This layer uses an Ackermann kinematic bicycle model with a wheelbase of $L=0.192$ m, and it limits the steering angle based on speed so that lateral acceleration stays within safe bounds. When an obstacle is detected, the controller generates a fifth-order avoidance path from the current position to a safe lateral offset calculated from the vehicle width, obstacle width, and safety margin. However, these constraints have only been verified in numerical simulation and have not yet run on the vehicle. Steering angle and speed commands are sent to the actuators, while an encoder feeds the measured speed back to the controller. In addition, distance sensors (ultrasonic and radar) serve as an independent safety layer. If the network reports a clear road while a sensor detects a nearby obstacle, stopping takes priority. Finally, an ESP32 is planned to send vehicle status to a cloud dashboard over MQTT for monitoring only, outside the control loop.
+
+Because the subsystems use different units and coordinate origins, three interface conventions must be aligned:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{AI branch to control:} The perception\_v0 packet is 932 B long. Level 2 uses pixels with the origin at the top-left corner of the 1280 $\times$ 720 frame, where \textit{x} points right and \textit{y} points down. Level 3 uses centimeters with the origin at the center of the front bumper, where \textit{x} points forward and \textit{y} points left. Level 3 remains invalid (NaN) until the camera is calibrated.
+  \item \textbf{Lane branch to control:} Five values are sent per frame, namely status, lateral offset, heading angle, lane width, and confidence, measured in pixels and degrees.
+  \item \textbf{Control layer input:} Obstacle positions are given in meters in a coordinate frame centered midway between the two axles, with \textit{x} pointing forward and \textit{y} pointing left. To use Level 3 from the AI packet, centimeters must be converted to meters, and the origin must shift from the front bumper to the axle midpoint using the distance measured on the real vehicle. Since the packet does not directly include obstacle positions, they must be derived from the per-column free space in Level 3.
+\end{itemize}
+
+Regarding the communication link, the transport channel from the AI branch to the control layer is not yet finalized. Using 8N1 UART (10 bits per byte), a 932 B packet takes about 10 ms at 921,600 baud and about 81 ms at 115,200 baud. Because the frame budget at 30 FPS is 33.3 ms, a 115,200 baud rate is too slow. Note that these transfer times are calculated from the baud rate and have not yet been measured.
+
+\subsection{Implementation Phases}
+\label{sec:phases}
+
+Development is split into two phases. Phase 1 builds the perception pipeline on the existing DPU and evaluates it with recorded datasets, while Phase 2 replaces these blocks with custom hardware and deploys the system onto the vehicle with real sensors (Table~\ref{tab:tab3_1}).
+
+\begin{table}[!htbp]
+  \centering
+  \caption{System components by implementation phase.}
+  \label{tab:tab3_1}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{5.4cm} >{\raggedright\arraybackslash}p{5.4cm}@{}}
+    \toprule
+    \textbf{Component} & \textbf{Phase 1} & \textbf{Phase 2} \\
+    \midrule
+    Segmentation network & FSNet B2 on DPU B4096 (baseline), built from the INT8 handoff package & FSNet B2 on the custom CNN IP, matching the INT8 reference model bit-for-bit \\
+    Pre-processing & On the PS (A53) & Pre-processing IP on the PL (cropping, resizing, and INT8 quantization) \\
+    Level 3 (cm units) & Assumed homography running in simulation & Real camera calibration \\
+    Distance sensors & Simulation using nuScenes mini radar data and rule-based ultrasonic models & Real sensors mounted on the vehicle \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Vehicle Platform}
+\label{sec:vehicle_platform}
+
+The vehicle is built on a 1:14 scale radio-controlled (RC) car, and the MJX 14303 chassis serves as its mechanical base. This chassis has four wheels, front-wheel steering, and a brushless drive motor. We keep these original mechanisms, so the control layer in Section~\ref{sec:control_design} is based on an Ackermann steering model. The Kria KV260 board and the sensors are mounted on this chassis.
+
+Table~\ref{tab:vehicle_components} lists the components of the platform. The Logitech HD C270 webcam is the only camera, and it supplies the frames for the perception branches in Section~\ref{sec:system_data_flow}. Five HC-SR04 ultrasonic sensors measure short distances around the vehicle. Three of them face forward and two face the sides. In addition, a TOF400C time-of-flight sensor gives an additional distance measurement, and an MPU6050 inertial sensor measures acceleration and angular velocity. Finally, an AS5600 magnetic sensor measures the angle of a rotating shaft.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Main components of the vehicle platform.}
+  \label{tab:vehicle_components}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{4.2cm} c >{\raggedright\arraybackslash}p{4.2cm}@{}}
+    \toprule
+    \textbf{Component} & \textbf{Model} & \textbf{Qty} & \textbf{Type} \\
+    \midrule
+    RC vehicle & MJX 14303 (1:14 scale) & 1 & Chassis with steering and drive motor \\
+    Camera & Logitech HD C270 & 1 & Webcam \\
+    Ultrasonic sensor & HC-SR04 & 5 & Distance sensor \\
+    Distance sensor & TOF400C & 1 & Time-of-flight distance sensor \\
+    Inertial sensor & MPU6050 (GY-521 board) & 1 & Accelerometer and gyroscope \\
+    Angle sensor & AS5600 & 1 & Magnetic rotary angle sensor \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{AI Perception Subsystem}
+\label{sec:ai_subsystem}
+
+The AI perception subsystem takes a single camera frame as input and sends key road information to the control layer. Specifically, it identifies the ego lane, the adjacent lane, road areas outside the ego lane, and the available free space in each direction.
+
+\subsection{Overall Architecture and Data Flow}
+\label{sec:ai_architecture}
+
+The AI subsystem consists of two separate pipelines. The training pipeline runs once on a PC to produce the INT8 model, while the on-board execution pipeline runs on the KV260 board for every camera frame. These two pipelines connect only through a fixed handoff package.
+
+\subsubsection{Training Pipeline}
+\label{sec:training_pipeline}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.80\textwidth]{graphics/AI_figure/figures/fig3_2_training_pipeline.png}
+  \caption[Training pipeline of the AI subsystem]{Training pipeline of the AI subsystem.}
+  \label{fig:fig3_2}
+\end{figure}
+
+As shown in Figure~\ref{fig:fig3_2}, images and masks from the BDD100K dataset first enter the label construction block. This block crops each image, resizes it to 640 $\times$ 320, and merges two mask sources into four-class labels. Next, the prepared data moves to the training block, where FSNet B2 is trained in FP32 using soft labels from the SegFormer MiT-B2 teacher network. Because the teacher network is only used during training, it is not deployed on the board. After training, BatchNorm layers are folded into the convolutions, and the model is exported to ONNX. Finally, post-training INT8 quantization is applied using 200 calibration images. This process produces a handoff package that contains the INT8 weights, a NumPy reference model, and golden tensors. Since this package serves as a clear boundary between the AI and FPGA subsystems, the FPGA subsystem does not need to know how the model was trained.
+
+\subsubsection{On-board Pipeline}
+\label{sec:onboard_pipeline}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig3_3_onboard_pipeline.png}
+  \caption[On-board execution pipeline for a single camera frame]{On-board execution pipeline for a single camera frame. Labels on the arrows show the data passed between blocks.}
+  \label{fig:fig3_3}
+\end{figure}
+
+On the board, each camera frame flows through six blocks from left to right, as shown in Figure~\ref{fig:fig3_3}. First, a cropping region of (0, 0, 1280, 600) removes the bottom 120 rows of the frame. These rows only show the vehicle hood and carry no useful road information. As the frame moves through the pipeline, the data format changes at each step. It begins as a 1280 $\times$ 720 $\times$ 3 uint8 frame (2,764,800 B) and becomes a 3 $\times$ 320 $\times$ 640 INT8 tensor (614,400 B) after pre-processing. Next, model inference produces 4 $\times$ 40 $\times$ 80 INT8 logits (12,800 B) with a single scale factor, and post-processing converts them into a 320 $\times$ 640 uint8 mask (204,800 B). From this mask, the extraction block generates 32 columns and 8 rows at Level 2, and it converts these outputs to centimeters at Level 3 once camera calibration is added in Phase 2. Finally, the results are packed into a 932 B packet that includes the frame sequence number, timestamp, status flags, and a CRC32 checksum. In terms of hardware mapping, pre-processing runs on the PS in Phase 1 and moves to the PL in Phase 2. Meanwhile, inference runs on the PL, and all remaining blocks run on the PS.
+
+\subsubsection{Execution Flow Analysis}
+\label{sec:execution_flow}
+
+Within a single frame, the processing steps depend on one another in sequence. However, consecutive frames are independent, so the design divides execution into three overlapping stages, namely pre-processing on the PS, inference on the PL, and post-processing with extraction and packetization on the PS. As shown in Figure~\ref{fig:fig3_4}, while the PL runs inference on frame \textit{n}, the PS pre-processes frame \textit{n} + 1 and post-processes frame \textit{n} $-$ 1. Moreover, these two PS stages can run on two separate Cortex-A53 cores.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.75\textwidth]{graphics/AI_figure/figures/fig3_4_stage_overlap.png}
+  \caption[Three overlapping pipeline stages across consecutive frames]{Three overlapping pipeline stages across consecutive frames. Each stage must finish within one frame period.}
+  \label{fig:fig3_4}
+\end{figure}
+
+Throughput depends on the slowest stage, so each stage must finish within 33.3 ms to reach 30 FPS. Meanwhile, single-frame latency equals the sum of all three stages, which is up to about 100 ms. Stages exchange data through ping-pong buffers, so the PS writes frame \textit{n} + 1 while the PL reads frame \textit{n}. Workload differences explain this hardware-software split. Inference has a heavy, regular load of 0.7248 GMAC per frame, while pre-processing has light computation but reads 2,304,000 bytes per frame (3.75 times the 614,400-byte input tensor). Because software pre-processing on one A53 core can become the bottleneck, it moves to a PL streaming IP in Phase 2. In contrast, post-processing stays on the PS due to its small data volume (12,800 B in, 932 B out) and frequent branching.
+
+\subsection{Architecture Rationale}
+\label{sec:architecture_rationale}
+
+\subsubsection{Task and Output Selection}
+\label{sec:task_output}
+
+The AI subsystem solves freespace segmentation instead of object detection. Because the network identifies which pixels belong to the drivable road surface, any unknown object blocking the road automatically becomes a non-drivable region, even if it is not in the label set. The network outputs four classes, including non-road, road outside the vehicle's lane, the ego lane, and the adjacent lane. Separating the ego lane from the adjacent lane tells the controller which lane the vehicle can drive in and which lane is available for a lane change.
+
+\subsubsection{Network Selection}
+\label{sec:network_selection}
+
+To keep the custom CNN accelerator small and regular, it supports only a limited set of operations called operator contract v1. This contract includes 3 $\times$ 3 and 1 $\times$ 1 convolutions with stride 1, BatchNorm folded into convolution, ReLU, 2 $\times$ 2 MaxPool, 2$\times$ nearest-neighbor upsampling, and channel concatenation with shared quantization scales.
+
+FSNet B2 is a U-Net-style encoder--decoder network built strictly from operations in the contract. It captures context in deep stages and preserves boundary details through skip connections. Its main design choices are as follows:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Early downsampling and a 1/64 deepest stage:} Placing MaxPool right after the first convolution forces later layers to run at lower resolution, which greatly cuts MACs. Meanwhile, the 1/64 stage widens the receptive field so each output point relies on broader context.
+  \item \textbf{2 $\times$ 2 MaxPool and 2$\times$ nearest-neighbor upsampling with concatenation:} MaxPool replaces stride-2 convolution because it has no parameters and avoids the border padding error flagged in the hardware handoff. Nearest-neighbor upsampling with concatenation replaces bilinear upsampling and residual addition, since integer nearest upsampling only copies values and keeps the quantization scale unchanged.
+  \item \textbf{16-channel alignment and 1/8 output resolution:} Channel counts are multiples of 16 (except the 3 input and 4 output channels) to align with the processing element array. Outputting at 1/8 of the input resolution cuts memory write traffic, while final upsampling runs in post-processing on the PS.
+\end{itemize}
+
+To compensate for the small network size, accuracy is recovered through knowledge distillation from a Transformer teacher, SegFormer MiT-B2. Because attention, MatMul, and Softmax fall outside the contract, the teacher does not run on the board and only transfers knowledge to the CNN. For arithmetic, the design uses post-training quantization (PTQ) because it requires no retraining and meets our accuracy goal, while QAT is excluded from the design.
+
+\subsubsection{Execution Engine Mapping}
+\label{sec:engine_mapping}
+
+Table~\ref{tab:tab3_2} assigns each layer or operation type to its execution engine. In general, heavy and regular computations run on the PL accelerator, while tasks with small data sizes, frequent branching, or floating-point outputs stay on the PS. Meanwhile, training-only tasks remain on the training PC.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Execution engine mapping by layer and operation type.}
+  \label{tab:tab3_2}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.8cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{6.2cm}@{}}
+    \toprule
+    \textbf{Layer / Operation Type} & \textbf{Engine} & \textbf{Rationale} \\
+    \midrule
+    Conv 3$\times$3 and 1$\times$1 (folded BN, ReLU) & PL: CNN accelerator & Accounts for all 724.79M MACs of the network. Regular INT8 multiply-accumulate fits a parallel multiplier array \\
+    MaxPool 2$\times$2, Upsample nearest $\times$2, Concat & PL: same accelerator & Requires only comparison, copying, and channel grouping. Shared scales avoid requantization, and applying MaxPool right at the conv output avoids writing large tensors off-chip \\
+    Cropping, bilinear resizing, LUT quantization & PS in Phase 1, PL streaming IP in Phase 2 & Must match training pixel-by-pixel. Because the data volume is large (2.3 MB per frame), moving it to the PL reduces CPU load \\
+    8$\times$ bilinear logit upsampling, argmax & PS (A53) & Bilinear upsampling is outside the contract, and the input data is only 12,800 B \\
+    Level 2 and Level 3 extraction, packetization, CRC & PS (A53) & Involves frequent branching, small data volume, and floating-point outputs with flags \\
+    Teacher network, FP32 training, calibration, quantization & Training PC (GPU/CPU), run once & The teacher uses attention, MatMul, and Softmax, which are outside the contract and do not run on the board. The remaining steps do not need real-time execution \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{System Specifications}
+\label{sec:system_specs}
+
+Table~\ref{tab:tab3_3} summarizes the main specifications of the AI subsystem.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{System specifications of the AI subsystem.}
+  \label{tab:tab3_3}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{10.2cm}@{}}
+    \toprule
+    \textbf{Specification} & \textbf{Value} \\
+    \midrule
+    Camera frame and period & 1280 $\times$ 720 RGB at 30 FPS, with each frame $\leq$ 33.3 ms across overlapping stages. Frame size is 2,764,800 B, or about 82.9 MB/s at 30 FPS \\
+    Accuracy & Comparable to the related works in Section~\ref{sec:related_work} (road and lane class mIoU) \\
+    Network input and output & Crop (0, 0, 1280, 600) resized to 640 $\times$ 320, producing a 3 $\times$ 320 $\times$ 640 INT8 input tensor (614,400 B). Output has 4 classes as 4 $\times$ 40 $\times$ 80 INT8 logits (12,800 B), at 1/8 input resolution \\
+    Structure and parameters & 17 Conv, 6 MaxPool, 3 Upsample, and 3 Concat layers, totaling 1,315,108 parameters after BN folding. HybridNets has 12.83 million parameters, which is about 9.8 times more \\
+    Compute load and weights & 0.7248 GMAC per frame, or about 21.7 GMAC/s at 30 FPS. Weights take 1,313,840 B (INT8) plus 5,072 B for INT32 biases (about 1.26 MiB) \\
+    Activation memory and accumulator & Largest tensor is 16 $\times$ 320 $\times$ 640 = 3,276,800 B (3.125 MiB, output of e0). Largest line buffer is 17,920 B (first conv of d1). Total skip buffer is 256,000 B (k2: 153,600, k3: 76,800, k4: 25,600). The accumulator needs 27 signed bits for a 256-input-channel layer (excluding bias) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Block Design}
+\label{sec:block_design}
+
+Each block below is described by its function, structure, and parameters, along with how key challenges are addressed when needed.
+
+\subsubsection{Data and Label Block}
+\label{sec:data_label_block}
+
+This block converts BDD100K images and masks into pairs of 640 $\times$ 320 images and four-class labels for training. The BDD100K dataset provides two usable mask types. The semantic segmentation mask contains the road class, while the drivable area mask separates the directly drivable area (ego lane) from the alternative drivable area (adjacent lane). These two masks are merged into four-class labels following the rules in Table~\ref{tab:tab3_4}. Both images and labels are cropped to the same region (0, 0, 1280, 600) and resized to 640 $\times$ 320. Specifically, images use bilinear interpolation, while labels use nearest-neighbor interpolation so that no intermediate class values are created. Besides the four classes, the labels contain two special values, where 255 means ignore and 254 means either class 0 or class 1 without knowing which one.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Rules for merging four-class labels.}
+  \label{tab:tab3_4}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}p{5.5cm}@{}}
+    \toprule
+    \textbf{Road Mask} & \textbf{Drivable Area Mask} & \textbf{Label} \\
+    \midrule
+    Road & Background & 1 (non-ego road) \\
+    Non-road & Background & 0 (non-road) \\
+    Any except ignore & 1 (direct drivable) & 2 (ego lane) \\
+    Any except ignore & 2 (alternative drivable) & 3 (adjacent lane) \\
+    Non-road & 1 or 2 & 255 (conflicting sources, ignore) \\
+    Ignore & Any & 255 \\
+    Missing (image has drivable mask only) & Background & 254 (class 0 or class 1) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Handling Key Challenges.} Two data problems must be solved in this block. First, most images have only drivable area masks and lack road masks. Instead of discarding these images, the design assigns label 254 to pixels outside the two lanes and handles them separately in the loss function. Second, frames from the same video are nearly identical, which can cause data leakage between the training and test sets. To prevent this issue, the dataset is split by video. In addition, the INT8 calibration images are selected from the training set so that they do not overlap with the test images.
+
+\subsubsection{FSNet B2 Network Block}
+\label{sec:fsnet_block}
+
+This block takes a 3 $\times$ 320 $\times$ 640 image tensor as input and outputs 4 $\times$ 40 $\times$ 80 logits for the four classes.
+
+\textbf{Structure and Parameters.} Figure~\ref{fig:fig3_5} illustrates the U-shaped design of FSNet B2. The encoder branch gradually reduces the spatial resolution to capture context, while the decoder branch upsamples feature maps to recover spatial details, with three skip connections linking the two branches. Specifically, the encoder downsamples six times using MaxPool, reducing the size from 320 $\times$ 640 down to 5 $\times$ 10 (1/64 resolution). Next, the decoder upsamples three times up to 40 $\times$ 80 (1/8 resolution), and it concatenates channels with the matching encoder feature map at each level. Table~\ref{tab:tab3_5} lists the output size, compute load, parameter count, and line buffer size of each block.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.55\textwidth]{graphics/AI_figure/figures/fig3_5_fsnet_b2.png}
+  \caption[U-shaped block diagram of FSNet B2]{U-shaped block diagram of FSNet B2 with C $\times$ H $\times$ W tensor dimensions.}
+  \label{fig:fig3_5}
+\end{figure}
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Layer specifications of FSNet B2 for a 3 $\times$ 320 $\times$ 640 input.}
+  \label{tab:tab3_5}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.1cm} >{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{2.2cm} >{\raggedright\arraybackslash}p{2.4cm} >{\raggedright\arraybackslash}p{2.2cm} >{\raggedright\arraybackslash}p{1.6cm}@{}}
+    \toprule
+    \textbf{Block} & \textbf{Operations} & \textbf{Output (C $\times$ H $\times$ W)} & \textbf{MACs (M)} & \textbf{Parameters} & \textbf{Line buffer (B)} \\
+    \midrule
+    e0 & Conv3$\times$3 3$\rightarrow$16, ReLU & 16$\times$320$\times$640 & 88.47 & 448 & 3,840 \\
+    s1 & MaxPool $\times$2, Conv 16$\rightarrow$32 & 32$\times$80$\times$160 & 58.98 & 4,640 & 5,120 \\
+    s2 & MaxPool, Conv 32$\rightarrow$48, 48$\rightarrow$48 & 48$\times$40$\times$80 & 44.24 + 66.36 & 13,872 + 20,784 & 5,120 / 7,680 \\
+    s3 & MaxPool, Conv 48$\rightarrow$96, 96$\rightarrow$96 & 96$\times$20$\times$40 & 33.18 + 66.36 & 41,568 + 83,040 & 3,840 / 7,680 \\
+    s4 & MaxPool, Conv 96$\rightarrow$128, 128$\rightarrow$128 ($\times$2) & 128$\times$10$\times$20 & 22.12 + 29.49 + 29.49 & 110,720 + 2$\times$147,584 & 3,840 / 5,120 \\
+    s5 & MaxPool, Conv 128$\rightarrow$128 ($\times$2) & 128$\times$5$\times$10 & 7.37 + 7.37 & 2$\times$147,584 & 2,560 \\
+    dz & Up $\times$2, Concat k4 (256), Conv 256$\rightarrow$128 & 128$\times$10$\times$20 & 58.98 & 295,040 & 10,240 \\
+    d1 & Up $\times$2, Concat k3 (224), Conv 224$\rightarrow$48, 48$\rightarrow$48 & 48$\times$20$\times$40 & 77.41 + 16.59 & 96,816 + 20,784 & 17,920 / 3,840 \\
+    d2 & Up $\times$2, Concat k2 (96), Conv 96$\rightarrow$32, 32$\rightarrow$32 & 32$\times$40$\times$80 & 88.47 + 29.49 & 27,680 + 9,248 & 15,360 / 5,120 \\
+    head & Conv1$\times$1 32$\rightarrow$4, bias, no ReLU & 4$\times$40$\times$80 & 0.41 & 132 & -- \\
+    \textbf{Total} & \textbf{17 conv} &  & \textbf{724.79} & \textbf{1,315,108} & \textbf{max 17,920} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+For each 3 $\times$ 3 convolution, the line buffer size equals two input rows multiplied by the number of input channels, since each INT8 value takes one byte.
+
+\subsubsection{Training Block}
+\label{sec:training_block}
+
+This block produces FP32 weights for FSNet B2 with the highest possible accuracy within the operator contract.
+
+\textbf{Structure and Parameters.} The training loss consists of three components:
+\begin{equation}
+  \mathcal{L}={\mathcal{L}}_{\mathrm{CE}}+0.5\, {\mathcal{L}}_{\mathrm{Dice}}+1.0\, {\mathcal{L}}_{\mathrm{KD}}
+  \label{eq:eq3_1}
+\end{equation}
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{CE:} Cross-entropy with label smoothing (factor 0.05). For pixels with label 254, CE is replaced by $-\log (p_0+p_1)$ so that the network is not penalized for choosing either class 0 or class 1.
+  \item \textbf{Dice:} Compensates for class imbalance because the non-road class covers most of the image, while labels 254 and 255 are ignored.
+  \item \textbf{KD:} Knowledge distillation, defined as the KL divergence between the soft distributions of the teacher and student networks at temperature $T=2$, multiplied by $T^2$. The teacher is a U-Net with a SegFormer MiT-B2 encoder, and it stays frozen while running online on the exact augmented images of each batch.
+\end{itemize}
+
+During training, the weights are averaged using an exponential moving average (EMA) with a decay factor of 0.999. The EMA version is used for both evaluation and deployment, and all reported metrics come from the final epoch.
+
+\subsubsection{Model Export and INT8 Quantization Block}
+\label{sec:quantization_block}
+
+This block converts the FP32 network into an INT8 model that the accelerator can run, and it packages all artifacts for handoff to the FPGA subsystem.
+
+\textbf{Structure and Parameters.} First, BatchNorm layers are folded into the convolution weights and biases, and the model is exported to ONNX FP32. Next, post-training quantization (PTQ, Section~\ref{sec:ptq}) is applied. Specifically, weights use symmetric INT8 per-channel scaling, while activations use symmetric INT8 per-tensor scaling with no zero-point. The activation scale comes from the 99.99th percentile of absolute values across 200 calibration images, which are stratified by brightness and road ratio. Meanwhile, biases remain in INT32. For requantization, each output channel uses an integer pair $(M_0,\text{shift})$ with half-up rounding, and values after ReLU are clipped to $[0,127]$.
+
+The handoff package includes the FP32 ONNX model, INT8 weights, biases, $M_0$ and shift values, a NumPy INT8 reference model, golden tensors, and reference logits for the test image set. For the DPU path, the FPGA subsystem re-quantizes the model with the Vitis AI tool using power-of-two scales and compiles it into an .xmodel file. For the custom IP path, the hardware uses the INT8 weights directly and matches the reference model bit-for-bit.
+
+\subsubsection{Pre-processing Block}
+\label{sec:preprocessing_block}
+
+This block converts a 1280 $\times$ 720 camera frame into a 3 $\times$ 320 $\times$ 640 INT8 tensor that matches how the training data was created.
+
+\textbf{Structure and Parameters.} Pre-processing consists of three steps. First, the frame is cropped to the region (0, 0, 1280, 600). Second, it is resized to 640 $\times$ 320 using anti-aliased bilinear interpolation, which applies a horizontal pass followed by a vertical pass with a 5-tap triangular filter in each pass. Third, the pixels are quantized using a 3 $\times$ 256 lookup table (LUT) defined by $q=\text{clip}\left( \left\lfloor \frac{(v-\mu )/\sigma }{s_{\mathrm{in}}}+0.5 \right\rfloor,-127,127 \right)$. Here, $v$ is the pixel value, $\mu$ and $\sigma$ are the per-channel mean and standard deviation, and $s_{\mathrm{in}}$ is the input scale. In Phase 1, this block runs on the PS. In Phase 2, it moves to a streaming IP on the PL that receives one pixel per clock cycle through AXI-Stream, outputs the INT8 tensor in NHWC layout, and allows LUT updates via AXI-Lite.
+
+\subsubsection{CNN Accelerator Inference Block}
+\label{sec:accelerator_block}
+
+This block receives the INT8 tensor from pre-processing, executes FSNet B2, and returns the INT8 logits along with their scale.
+
+\textbf{Structure and Parameters.} Software on the PS calls the accelerator through a unified interface that takes an INT8 tensor and returns INT8 logits with a scale factor. This interface supports four implementations, namely ONNX FP32 for verification, the NumPy INT8 reference model, the DPU via the Vitis AI runtime library, and the custom CNN IP. Because all four implementations share the same pre-processing and post-processing blocks, switching the accelerator does not affect the rest of the pipeline. For the DPU implementation, the model is compiled for the B4096 configuration.
+
+\subsubsection{Post-processing and Result Level Extraction Block}
+\label{sec:postprocessing_block}
+
+This block converts logits into a four-class mask, and then it extracts compact values that the controller can use directly.
+
+\textbf{Structure and Parameters.} To generate the mask, the logits are multiplied by their scale, upsampled with bilinear interpolation to the 320 $\times$ 640 input grid, and passed through argmax to pick the highest-scoring class. The outputs are organized into four levels:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Level 0 (optional):} 4 $\times$ 40 $\times$ 80 INT8 logits with their scale.
+  \item \textbf{Level 1 (optional):} Class mask on the input image grid.
+  \item \textbf{Level 2 (always included in the packet):} 32 freespace columns and 8 ego-lane sampling rows, measured in pixels of the original frame. Each column gives the top edge of the continuous drivable segment starting from the bottom. Meanwhile, each row gives the left edge, right edge, and center of the ego lane, spaced evenly from 98\% to 60\% of the grid height.
+  \item \textbf{Level 3:} Uses the same format as Level 2, but converts values into centimeters in the vehicle coordinate frame using road-plane projection (homography). Because this level requires camera calibration, it is scheduled for Phase 2.
+\end{itemize}
+
+Depending on the available time budget, post-processing provides four modes. The standard mode applies bilinear upsampling to the input grid before argmax, which matches training and produces a 640 $\times$ 320 Level 2 grid. The fast mode runs argmax directly on the 40 $\times$ 80 logit grid and repeats pixels to form a 640 $\times$ 320 grid. In addition, the half mode upsamples to half the input grid (320 $\times$ 160), while the quarter mode upsamples to a quarter of the input grid (160 $\times$ 80). Whenever a non-standard mode is active, it is recorded in the packet flags.
+
+\subsubsection{Packetization and Output Interface Block}
+\label{sec:packet_block}
+
+This block packs the perception outputs into a fixed binary packet to send to the control layer.
+
+\textbf{Structure and Parameters.} The perception\_v0 packet uses little-endian byte order and consists of an 80-byte header, a payload containing Level 2, Level 3, and flags, and a CRC32 checksum, as detailed in Table~\ref{tab:tab3_6}. With 32 columns and 8 rows, the total packet size is 932 bytes. Including Level 0 increases the size to 13,768 bytes, while including Level 1 increases it to 205,760 bytes.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Layout of the perception\_v0 packet (\textit{N} = 32 columns, \textit{M} = 8 rows).}
+  \label{tab:tab3_6}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}p{6.5cm}@{}}
+    \toprule
+    \textbf{Section} & \textbf{Size (bytes)} & \textbf{Contents} \\
+    \midrule
+    Header & 80 & Identifier, version, frame sequence number, capture and send timestamps, flags, frame and grid sizes, \textit{N}, \textit{M}, model name, and per-stage latency ($\mu$s) \\
+    Level 2 and Level 3 & 2 $\times$ 4(2\textit{N} + 4\textit{M}) = 2 $\times$ 384 & col\_x, col\_y, row\_y, row\_left, row\_right, and row\_center (float32). Level 3 is in cm and set to NaN before calibration \\
+    Flags & 2(\textit{N} + \textit{M}) = 80 & Column flags and row flags for Level 2 and Level 3 (u8) \\
+    CRC32 & 4 & Computed over the header and payload \\
+    \textbf{Total} & \textbf{932} & With Level 0: 13,768 B. With Level 1: 205,760 B \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Scope of Support}
+\label{sec:scope_of_support}
+
+Table~\ref{tab:tab3_7} lists the operating conditions that the AI subsystem is designed to support, along with the conditions outside its design scope.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Scope of support for the AI subsystem.}
+  \label{tab:tab3_7}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}p{5.6cm} >{\raggedright\arraybackslash}p{5.2cm}@{}}
+    \toprule
+    \textbf{Category} & \textbf{Supported} & \textbf{Out of Scope} \\
+    \midrule
+    Camera and frame & Single front-facing camera, 1280 $\times$ 720 RGB (other frame sizes either scale the crop region or report an error, depending on configuration) & Multiple cameras, 360$^\circ$ bird's-eye view maps, and fisheye cameras \\
+    Input image and output classes & 640 $\times$ 320 (dimensions are multiples of 64) and four fixed classes (Section~\ref{sec:task_output}) & Other input sizes require retraining and requantization. Obstacle classification, separate lane marking detection, and traffic signs \\
+    Operations and arithmetic & Operations in contract v1 (Section~\ref{sec:network_selection}) and INT8 (per-channel symmetric weights, per-tensor symmetric activations, and INT32 biases) & Depthwise, dilated, ConvTranspose, ReLU6, AvgPool, residual addition, attention, and in-network bilinear upsampling. FP16, INT4, and QAT \\
+    Frame processing and outputs & Independent frame-by-frame processing at batch size 1. Levels 0, 1, 2, and Level 3 after camera calibration & Temporal filtering and object tracking (handled by the control layer). Level 3 before calibration (set to NaN) \\
+    Obstacles & In-lane obstacle flags and pixel-level drivable area boundary & Measuring distance, relative speed, or time-to-collision using a single camera (distance sensors are used in the control layer) \\
+    Scenes & BDD100K-style roads (real-world driving images) & Out-of-distribution scenes. The miniature vehicle domain requires additional data in Phase 2 \\
+    Real-time performance & Target of 30 FPS ($\leq$ 33.3 ms per stage) & Hard real-time guarantees \\
+    Interface and platform & Perception packet (binary, little-endian, CRC32) on the Kria KV260 & Transport link selection to the controller and other hardware boards \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{FPGA Perception Subsystem Design}
+\label{sec:fpga_design}
+
+\label{sec:fpga-pipeline}
+
+\begingroup\sloppy
+This section presents the functional design of the lane detection pipeline,
+which extracts road markings from front-camera HD ($1280 \times 720$) frames to
+identify the vehicle's current driving lane, termed the \textbf{ego lane}. To
+combine high-throughput pixel streaming with flexible geometric decision-making
+on the Kria KV260, the design spans both the programmable logic (PL) and the
+processing system (PS). Subsections~\ref{sec:fpga-overview}--\ref{sec:fpga-data-conv}
+outline the system dataflow, PL/PS partitioning, and interface conventions;
+Subsections~\ref{sec:fpga-gray}--\ref{sec:fpga-hough} specify each PL
+processing stage; and Subsection~\ref{sec:fpga-post} details the PS-side lane
+post-processing.
+
+\subsection{Overall Architecture and Data Flow}
+\label{sec:fpga-architecture}
+
+\subsubsection{Pipeline Overview and Dataflow}
+\label{sec:fpga-overview}
+
+Figure~\ref{fig:fpga-pipeline-overview} shows the end-to-end dataflow across
+the PL and PS. Incoming HD ($1280 \times 720$) RGB frames pass sequentially
+through five hardware stages on the PL: grayscale conversion, Sobel gradient
+computation, non-maximum suppression (NMS), double threshold with hysteresis,
+and the Hough transform with peak detection.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{graphics/lane/drawio/pipeline_overview.png}
+    \caption{End-to-end dataflow of the lane detection pipeline partitioned across the PL and PS.}
+    \label{fig:fpga-pipeline-overview}
+\end{figure}
+
+In parallel with NMS, the Otsu threshold selection stage accumulates Sobel
+gradient statistics over the current frame and supplies the resulting adaptive
+threshold to hysteresis for the next frame, introducing a one-frame delay.
+After the Hough stage extracts prominent line peaks, those candidates transfer
+to the PS for ego-lane identification.
+
+\subsubsection{Data Conventions}
+\label{sec:fpga-data-conv}
+
+Across the PL stages, data propagates via the AXI4-Stream protocol, which
+requires byte-aligned beats. Each transfer carries one complete frame across
+multiple beats, with every beat conveying one pixel packed into a
+stage-dependent integer number of bytes (Table~\ref{tab:fpga-data-conv};
+per-stage formats are detailed in the following subsections). Because one
+transfer equals one frame, asserting \texttt{TLAST} on the final pixel
+(\textbf{end of frame}, EOF) is sufficient to delimit frames throughout the
+pipeline. On the last two stream boundaries, the \texttt{TUSER} sideband
+additionally carries a \textbf{start-of-frame} (SOF) marker---and the Otsu
+threshold $T_{\text{high}}$ from NMS to hysteresis---to latch frame-level
+parameters.
+
+\begin{table}[H]
+    \centering
+    \small
+    \caption{Data exchanged across each stage boundary of the lane detection pipeline.}
+    \label{tab:fpga-data-conv}
+    \begin{tabular}{l l c l}
+        \toprule
+        \textbf{Boundary} & \textbf{Payload} & \textbf{Bytes} & \textbf{Sideband} \\
+        \midrule
+        DMA $\to$ grayscale & Packed RGB pixel & $4$ & EOF \\
+        Grayscale $\to$ Sobel & Luminance $Y$ & $1$ & EOF \\
+        Sobel $\to$ NMS & Orientation, magnitude $G$ & $2$ & EOF \\
+        NMS $\to$ hysteresis & $G$ if retained, else $0$ & $2$ & $T_{\text{high}}$, SOF, EOF \\
+        Hysteresis $\to$ Hough & Binary edge flag & $1$ & SOF, EOF \\
+        Hough $\to$ PS & Peak list, status, configuration & $4$ & AXI4-Lite \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+At the PL--PS boundary, the multi-stage PL pipeline reduces a full HD frame to
+only the top prominent line candidates. Because this compact output requires
+complex conditional logic suited to a general-purpose CPU, the PS reads the
+peak list, status, and configuration registers over AXI4-Lite in 4-byte words.
+
+\subsection{Architecture Rationale}
+\label{sec:fpga-rationale}
+
+\subsubsection{Hardware/Software Partitioning}
+\label{sec:fpga-partition}
+
+Computation is partitioned between the PL and PS by workload type. All
+pixel-level stages (grayscale conversion through the Hough transform) run on
+the PL: executing them sequentially across an HD frame on the ARM Cortex-A53
+imposes heavy compute and memory overhead, whereas hardware pipelining on the
+PL sustains continuous streaming without CPU intervention
+(Figure~\ref{fig:fpga-pipeline-occupancy}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{graphics/lane/wavedrom/pipeline_occupancy.png}
+    \caption{Conceptual pipeline occupancy of the lane detection pipeline.}
+    \label{fig:fpga-pipeline-occupancy}
+\end{figure}
+
+Once filled, all PL stages execute concurrently at one pixel per clock cycle
+(e.g., in cycle~1, Sobel processes $p_0$ while grayscale processes $p_1$).
+Figure~\ref{fig:fpga-pipeline-occupancy} depicts this overlap conceptually with
+a single-cycle inter-stage offset; exact per-stage latencies are given in
+Chapter~\ref{ch:implementation}.
+
+Conversely, lane post-processing runs on the PS. Once the PL condenses the
+pixel stream to at most $16$ line peaks, the workload shifts to lightweight,
+branch-intensive geometric filtering, which suits the Cortex-A53 with minimal
+CPU overhead while avoiding unnecessary hardware control complexity.
+
+\subsection{Block Design}
+\label{sec:fpga-block-design}
+
+\subsubsection{Grayscale Conversion}
+\label{sec:fpga-gray}
+
+This stage converts each 24-bit RGB pixel ($R, G, B \in [0, 255]$) into an
+8-bit unsigned luminance value $Y \in [0, 255]$ using weighted perceptual
+luminosity. Because the camera captures HD ($1280 \times 720$) frames, the
+design adopts the ITU-R BT.709 standard~\cite{itu_bt709}
+($K_R = 0.2126$, $K_G = 0.7152$, $K_B = 0.0722$) as its default weighting
+scheme. To avoid floating-point arithmetic on the PL, each real weight $K_i$ is
+quantized to an unsigned $n$-bit integer $C_i = \operatorname{round}(K_i \times 2^n)$,
+giving the parameterized fixed-point conversion
+\begin{equation}
+    Y = \left\lfloor \frac{C_R R + C_G G + C_B B + 2^{n-1}}{2^{n}} \right\rfloor,
+    \label{eq:fpga-gray-param}
+\end{equation}
+where adding $2^{n-1}$ implements round-half-up rounding before the $n$-bit
+right shift. The coefficients $C_R, C_G, C_B$ are exposed as parameters, so
+other standards such as ITU-R BT.601 can be selected without altering the
+datapath (e.g., for standard-definition inputs).
+
+Table~\ref{tab:fpga-gray-bitwidth} compares representative fractional widths
+$n \in \{8, 10, 16, 20, 24\}$ for BT.709 using the coefficient error
+$\varepsilon_i = |C_i/2^n - K_i|$ and the worst-case pre-rounding luminance
+error $\Delta Y_{\max} = \max_{R,G,B \in [0,255]} |(C_R R + C_G G + C_B B)/2^n - (K_R R + K_G G + K_B B)|$.
+
+\begin{table}[H]
+    \centering
+    \small
+    \caption{Quantization comparison of ITU-R BT.709 coefficients at
+             representative fractional bit widths
+             $n \in \{8, 10, 16, 20, 24\}$.}
+    \label{tab:fpga-gray-bitwidth}
+    \begin{tabular}{c r r r c c c}
+        \toprule
+        \textbf{$n$} & \textbf{$C_R$} & \textbf{$C_G$} & \textbf{$C_B$} & \textbf{$\sum C_i$ / $2^n$} & \textbf{Max $\varepsilon_i$} & \textbf{$\Delta Y_{\max}$} \\
+        \midrule
+        $8$ & $54$ & $183$ & $18$ & $255$ / $256$ & $1.89 \times 10^{-3}$ & $9.96 \times 10^{-1}$ \\
+        $10$ & $218$ & $732$ & $74$ & $1024$ / $1024$ & $3.56 \times 10^{-4}$ & $9.08 \times 10^{-2}$ \\
+        $16$ & $13933$ & $46871$ & $4732$ & $65536$ / $65536$ & $5.30 \times 10^{-6}$ & $1.35 \times 10^{-3}$ \\
+        $20$ & $222927$ & $749942$ & $75707$ & $1048576$ / $1048576$ & $4.24 \times 10^{-7}$ & $1.08 \times 10^{-4}$ \\
+        $24$ & $3566836$ & $11999065$ & $1211315$ & $16777216$ / $16777216$ & $7.25 \times 10^{-9}$ & $1.85 \times 10^{-6}$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+At $n = 8$, $\sum C_i = 255 \neq 256$ violates unity gain and attenuates pure
+white to $254$. Although $n = 10$ restores unity gain, choosing $n = 16$
+(unsigned Q0.16) reduces $\Delta Y_{\max}$ to $1.35 \times 10^{-3}$~gray levels
+(well below $0.5$) while aligning with 16-bit word widths; wider formats
+($n = 20, 24$) improve precision far below the 1-LSB resolution of an 8-bit
+output at extra arithmetic cost. Substituting the Q0.16 BT.709 weights and the
+rounding constant $2^{15} = 32768$ into Equation~\eqref{eq:fpga-gray-param}
+yields the final conversion:
+\begin{equation}
+    Y = (13933 R + 46871 G + 4732 B + 32768) \gg 16.
+    \label{eq:fpga-gray}
+\end{equation}
+Because $C_R + C_G + C_B = 65536 = 2^{16}$, Equation~\eqref{eq:fpga-gray} maps
+every 24-bit RGB pixel strictly into $Y \in [0, 255]$ without overflow
+(Figure~\ref{fig:fpga-gray-tonal}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{graphics/lane/grayscale_model.png}
+    \caption{8-bit grayscale luminance tonal range ($Y \in [0, 255]$).}
+    \label{fig:fpga-gray-tonal}
+\end{figure}
+
+\subsubsection{Sobel Gradient}
+\label{sec:fpga-sobel}
+
+Lane detection relies on identifying edges where pixel intensity transitions
+abruptly between light and dark regions. The Sobel operator estimates the
+two-dimensional intensity gradient at every pixel while incorporating
+orthogonal Gaussian-like smoothing to attenuate noise~\cite[Sec.~2.1]{alshemi2022}, \cite{guo2023}. The
+horizontal and vertical gradients, $G_x = Y * K_x$ and $G_y = Y * K_y$, are
+computed by convolving the luminance image $Y$ with the $3 \times 3$ kernels
+\begin{equation}
+    K_x = \begin{bmatrix}
+        -1 & 0 & +1 \\
+        -2 & 0 & +2 \\
+        -1 & 0 & +1
+    \end{bmatrix}, \qquad
+    K_y = \begin{bmatrix}
+        -1 & -2 & -1 \\
+         0 &  0 &  0 \\
+        +1 & +2 & +1
+    \end{bmatrix}.
+    \label{eq:fpga-sobel-kernels}
+\end{equation}
+Here $K_x$ captures horizontal intensity variations and $K_y$ captures vertical
+ones; together, $(G_x, G_y)$ form the local gradient vector perpendicular to
+the edge. Because every non-zero entry is a power of two ($\pm 1, \pm 2$), both
+components require only integer additions and 1-bit shifts without multipliers,
+spanning $[-1020, +1020]$ ($11$-bit signed) for $Y \in [0, 255]$. At frame
+boundaries, out-of-frame pixels are extrapolated via OpenCV's
+\texttt{reflect-101} padding ($d\,c\,b\,|\,a\,b\,c\,d\,|\,c\,b\,a$), preserving
+frame dimensions without introducing artificial step edges.
+
+To avoid the hardware cost of squaring and square-root operations in the
+Euclidean norm $\sqrt{G_x^2 + G_y^2}$, the gradient magnitude is approximated
+by the $L_1$ norm:
+\begin{equation}
+    G = |G_x| + |G_y|.
+    \label{eq:fpga-sobel-mag}
+\end{equation}
+This approximation is widely adopted in FPGA edge and lane detection because it
+replaces complex arithmetic with simple addition without degrading downstream
+non-maximum suppression or Otsu thresholding~\cite[Sec.~9.3.1, Eq.~(9.25)]{bailey2023}, \cite[Secs.~2.2.2 and 3.1]{guo2023}, \cite[Sec.~2.1]{alshemi2022}. Adding the two kernels
+entry by entry gives
+\begin{equation}
+    K_x + K_y = \begin{bmatrix}
+        -2 & -2 &  0 \\
+        -2 &  0 & +2 \\
+         0 & +2 & +2
+    \end{bmatrix},
+    \label{eq:fpga-sobel-ksum}
+\end{equation}
+whose entries are all even, so $G_x + G_y$---and therefore
+$G = |G_x| + |G_y|$---is always even. Moreover, since
+$|G_x| + |G_y| = \max(|G_x + G_y|,\, |G_x - G_y|)$ and both $K_x + K_y$ and
+$K_x - K_y$ contain three $+2$ and three $-2$ coefficients, neither sum can
+exceed $2 \times 3 \times 255 = 1530$. Thus $G$ takes only even integer values
+over $[0, 1530]$ ($11$-bit unsigned).
+
+To avoid inverse trigonometric calculations, this stage also quantizes the
+gradient orientation into a 2-bit sector index directly from $|G_x|$, $|G_y|$,
+and their relative signs (Table~\ref{tab:fpga-nms-dir})~\cite[Sec.~9.3.2 (Fig.~9.22) and Sec.~9.3.3 (Fig.~9.24)]{bailey2023}, \cite[Sec.~2.2.2 (Eqs.~(6)--(9), Table~1, Fig.~8) and Sec.~2.2.3 (Fig.~9)]{guo2023}. The
+$\tan 22.5^\circ$ threshold partitions the $180^\circ$ orientation range into
+four $45^\circ$ axes; opposite gradients ($180^\circ$ apart) share the same
+axis and neighbor pair. For diagonal gradients, Equation~\eqref{eq:fpga-sobel-kernels}
+makes $G_x > 0$ rightward and $G_y > 0$ downward, so equal signs map to the
+main diagonal (top-left/bottom-right) and opposite signs to the anti-diagonal
+(top-right/bottom-left). This stage emits the 11-bit magnitude $G$ and 2-bit
+sector index to non-maximum suppression, while $G$ alone is tapped by Otsu
+threshold selection; $G_x$ and $G_y$ are not propagated further.
+
+\begin{table}[H]
+    \centering
+    \caption{Gradient orientation sectors and NMS neighbor pairs.}
+    \label{tab:fpga-nms-dir}
+    \begin{tabular}{l l l}
+        \toprule
+        \textbf{Condition} & \textbf{Sector} & \textbf{Neighbor pair} \\
+        \midrule
+        $|G_y| \le |G_x| \cdot \tan 22.5^\circ$ & Horizontal & Left and right \\
+        $|G_x| \le |G_y| \cdot \tan 22.5^\circ$ & Vertical & Top and bottom \\
+        Otherwise, $\operatorname{sgn}(G_x) = \operatorname{sgn}(G_y)$ & Main diagonal & Top-left and bottom-right \\
+        Otherwise, $\operatorname{sgn}(G_x) \neq \operatorname{sgn}(G_y)$ & Anti-diagonal & Top-right and bottom-left \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsubsection{Non-Maximum Suppression}
+\label{sec:fpga-nms}
+
+Sobel edge responses remain thick (typically $\ge 2$ pixels wide), causing
+consecutive parallel edges that generate duplicate detections and increase the
+voting workload of the Hough transform~\cite[Sec.~IV.A.4]{yun2024}.
+Non-maximum suppression (NMS) thins these responses to a single-pixel width by
+retaining only local maxima along the gradient direction (across the edge) and
+suppressing weaker neighbors to zero~\cite{canny1986}, \cite[Sec.~9.3.3]{bailey2023}, \cite[Secs.~2.1 and 2.2.3]{guo2023}. Inheriting the 2-bit
+sector index from Section~\ref{sec:fpga-sobel}, NMS selects the corresponding
+neighbor pair in Table~\ref{tab:fpga-nms-dir} and compares the center pixel
+$G(C)$ against those two neighbors.
+
+When two adjacent pixels share equal peak magnitude, the comparison rule
+governs tie-breaking:
+\begin{itemize}
+    \item \textbf{Strict ($>$ on both sides):} suppresses both tied pixels,
+    breaking the edge.
+    \item \textbf{Non-strict ($\ge$ on both sides):} retains both pixels,
+    leaving a two-pixel ridge.
+    \item \textbf{Asymmetric ($>$ and $\ge$):} retains only the first tied
+    pixel in raster order.
+\end{itemize}
+This stage adopts the asymmetric rule:
+\begin{equation}
+    G_{\text{NMS}}(C) =
+    \begin{cases}
+        G(C), & \text{if } G(C) > G(N_{\text{prev}}) \text{ and } G(C) \ge G(N_{\text{next}}),\\[2pt]
+        0,    & \text{otherwise},
+    \end{cases}
+    \label{eq:fpga-nms-keep}
+\end{equation}
+where $N_{\text{prev}}$ and $N_{\text{next}}$ are the selected neighbors
+preceding and following $C$ in raster order.
+
+Unlike Sobel (\texttt{reflect-101}), NMS treats out-of-frame neighbors as zero
+so valid border edges are not suppressed. Frame dimensions are preserved, and
+the thinned magnitude map is forwarded to double threshold and hysteresis.
+
+\subsubsection{Otsu Threshold Selection}
+\label{sec:fpga-otsu}
+
+Operating in parallel with non-maximum suppression, this stage taps the Sobel
+gradient magnitude $G$ directly to compute an adaptive binarization threshold
+for every frame. A fixed threshold fails under changing road illumination and
+scene contrast---either dropping faint markings in dim scenes or admitting
+clutter under harsh light---whereas Otsu's method updates the threshold
+dynamically to maximize inter-class variance between background and edge
+pixels~\cite{otsu1979}, \cite[Secs.~2.2.4 and 2.2.5]{guo2023}.
+
+Because Sobel produces only even magnitudes over $[0, 1530]$
+(Section~\ref{sec:fpga-sobel}), the stage accumulates a $766$-bin histogram
+indexed by the half-magnitude $k = G/2 \in [0, 765]$ (including $G = 0$),
+halving storage without losing precision. Using cumulative integer counts and
+weighted sums to avoid floating-point division, the inter-class variance
+objective is evaluated across bin indices $k$ as~\cite[Sec.~8.1.5.3, Eqs.~(8.37) and (8.40)]{bailey2023}:
+\begin{equation}
+    f(k) = \frac{(S \cdot N_0 - N \cdot S_0)^2}{N_0 \cdot N_1},
+    \label{eq:fpga-otsu-obj}
+\end{equation}
+where $N$ and $S$ are the total pixel count and weighted bin sum of the frame,
+$N_0$ and $S_0$ are the cumulative count and weighted sum up to bin $k$, and
+$N_1 = N - N_0$. The maximizing index $k^*$ yields the adaptive high threshold
+$T_{\text{high}} = 2k^*$.
+
+Because the histogram completes only after the final pixel of frame $k$ arrives
+and the threshold search runs thereafter, every pixel of frame $k$ has already
+passed the hysteresis stage by the time $T_{\text{high}}$ is ready. The
+threshold computed from frame $k$ is therefore applied to frame $k+1$
+(introducing the one-frame delay noted in Section~\ref{sec:fpga-overview}),
+which is acceptable because consecutive video frames change little in
+illumination; initial frames after reset fall back to a fixed initialization
+threshold, and flat frames with no valid two-class split retain the previous
+frame's threshold.
+
+\subsubsection{Double Threshold and Hysteresis}
+\label{sec:fpga-hys}
+
+Even with an adaptive threshold per frame, binarizing the thinned NMS map with
+a single threshold forces a trade-off: a high threshold breaks noisy or blurred
+lane markings, whereas a low threshold admits background clutter into the Hough
+stage. This stage therefore applies double thresholding followed by hysteresis
+tracking to preserve only connected true edges~\cite{canny1986}, \cite[Sec.~IV.A.5]{yun2024}, \cite[Secs.~2.2.5 and 2.2.6]{guo2023}.
+
+Given $T_{\text{high}}$ from the previous frame's Otsu search, the low
+threshold is defined as
+\begin{equation}
+    T_{\text{low}} = \left\lfloor \frac{T_{\text{high}}}{2} \right\rfloor,
+    \label{eq:fpga-hys-tlow}
+\end{equation}
+partitioning each thinned magnitude $G_{\text{NMS}}$ into three classes:
+\begin{itemize}
+    \item \textbf{Strong edge:} $G_{\text{NMS}} > T_{\text{high}}$, retained
+    immediately.
+    \item \textbf{Weak edge:} $T_{\text{low}} < G_{\text{NMS}} \le T_{\text{high}}$,
+    retained conditionally during hysteresis.
+    \item \textbf{Non-edge:} $G_{\text{NMS}} \le T_{\text{low}}$, suppressed to
+    zero.
+\end{itemize}
+
+During single-pass raster-scan hysteresis, each center pixel $C$ is evaluated
+over its $3 \times 3$ neighborhood~\cite[Secs.~13.4.2 and 13.4.5]{bailey2023}, \cite[Sec.~2.2.6]{guo2023}:
+\begin{equation}
+    \begin{bmatrix}
+        \text{NW} & \text{N} & \text{NE} \\
+        \text{W}  & C        & \text{E}  \\
+        \text{SW} & \text{S} & \text{SE}
+    \end{bmatrix}.
+    \label{eq:fpga-hys-win}
+\end{equation}
+The four causal neighbors ($\text{NW}, \text{N}, \text{NE}, \text{W}$) already
+hold finalized edge decisions, allowing strong edges to propagate continuously
+along the scan direction, whereas the four unvisited neighbors
+($\text{E}, \text{SW}, \text{S}, \text{SE}$) are tested using their initial
+strong-edge labels. A weak pixel at $C$ is retained if any causal neighbor is a
+finalized edge or any non-causal neighbor is an initial strong edge; otherwise
+it is suppressed. The resulting binary edge map is forwarded to the Hough
+transform stage.
+
+\subsubsection{Hough Transform and Peak Detection}
+\label{sec:fpga-hough}
+
+As the final hardware stage on the PL, this stage extracts prominent
+straight-line candidates from the binary edge map and passes them to the PS for
+lane identification. It operates in two phases: \textbf{Hough transform voting}
+during pixel streaming, followed by \textbf{peak detection} after the end of
+frame.
+
+\textbf{Hough transform.} To detect straight lines without the unbounded slope
+($m \to \infty$) that Cartesian slope-intercept form ($y = mx + c$) encounters
+on vertical markings---which is unsuitable for PL arithmetic---the Hough
+transform parameterizes each line in Hesse normal form~\cite{duda1972}, \cite[Sec.~13.8.1]{bailey2023}, \cite[Sec.~IV.B.1]{yun2024}:
+\begin{equation}
+    \rho = x \cos\theta + y \sin\theta,
+    \label{eq:fpga-hough-norm}
+\end{equation}
+which holds for any point $P(x, y)$ on the line, where $\rho$ is the signed
+perpendicular distance from the origin to the line and
+$\theta \in [0^\circ, 180^\circ)$ is the normal angle relative to the $x$-axis
+(Figure~\ref{fig:fpga-hough-geo}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\textwidth]{graphics/lane/hough_normal_form.png}
+    \caption{Cartesian line equation versus Hesse normal parameterization.}
+    \label{fig:fpga-hough-geo}
+\end{figure}
+
+In image coordinates (where row index $y$ increases downward), shifting the
+origin from the top-left corner to the frame center
+$(x_c, y_c) = (W/2, H/2)$ converts Equation~\eqref{eq:fpga-hough-norm} into
+\begin{equation}
+    \rho = (x - x_c)\cos\theta + (y - y_c)\sin\theta,
+    \label{eq:fpga-hough-centre}
+\end{equation}
+halving $|\rho|$ from the full diagonal to the half-diagonal
+($\sqrt{640^2 + 360^2} \approx 734$~px, so $\rho \in [-734, +734]$ for a
+$1280 \times 720$ frame). Discretizing the parameter space with
+$\Delta\theta = 1^\circ$ ($180$ angles) and $\Delta\rho = 2$~px ($735$ signed
+bins in $[-367, +367]$) yields a two-dimensional accumulator
+$\text{acc}[\theta][\rho]$ of $180 \times 735 = 132\,300$ cells.
+
+Conceptually like a 2D histogram, each edge pixel $(x, y)$ sweeps $\theta$
+across $0^\circ\text{--}179^\circ$ via Equation~\eqref{eq:fpga-hough-centre},
+tracing a sinusoidal curve in $(\theta, \rho)$ space and incrementing every
+crossed cell $\text{acc}[\theta][\rho]$ by one. Sinusoids from collinear edge
+pixels intersect at the same $(\theta, \rho)$ cell, forming a strong vote peak.
+Because Hough lines are infinite and carry no endpoints, non-road horizontal
+structures (horizon, overpasses, vehicle hood) can otherwise dominate the
+accumulator; voting is therefore restricted to a configurable vertical row
+region of interest $y_{\text{cut,top}} \le y \le y_{\text{cut,bot}}$
+(configured as $y_{\text{ROI}} \in [380, 699]$ out of $720$ rows), discarding
+edge pixels outside this band prior to voting~\cite[Sec.~IV.B.3]{yun2024}, \cite[Sec.~3.4.1]{tang2020}.
+
+\textbf{Peak detection.} Once the end of frame is reached, the accumulator is
+swept in increasing $\theta$ order to extract line candidates through three
+steps:
+\begin{itemize}
+    \item \textbf{$5 \times 5$ local-maximum extraction:} A cell qualifies as a
+    peak if its vote count is strictly greater ($>$) than all $12$ preceding
+    neighbors and greater than or equal ($\ge$) to all $12$ following neighbors
+    in sweep order, resolving plateaus to a single candidate while suppressing
+    vote spread from bright markings better than a $3 \times 3$ window.
+    \item \textbf{Vote and angle filtering:} Candidates are discarded unless
+    their vote count exceeds an absolute floor of $60$, or if $\theta$ lies
+    inside a configurable contiguous skip band $[\theta_{\text{lo}}, \theta_{\text{hi}}]$
+    that suppresses near-horizontal clutter (hood edges, cross-road shadows).
+    Because only one contiguous band is supported on the PL, near-vertical
+    candidates ($0^\circ / 180^\circ$) are filtered on the PS
+    (Section~\ref{sec:fpga-post}).
+    \item \textbf{Top-$16$ ranking:} Surviving candidates are ranked by vote
+    count, publishing the $K = 16$ strongest triples (votes, $\theta$, $\rho$
+    index) to leave margin for near-duplicate peaks and adjacent lanes. A
+    separate valid count reports how many non-empty entries reach at least one
+    quarter of the strongest peak's votes.
+\end{itemize}
+
+\subsubsection{Lane Post-Processing}
+\label{sec:fpga-post}
+
+This stage marks the transition from the PL to the PS over the AXI4-Lite protocol
+(Section~\ref{sec:fpga-data-conv}). The Hough stage delivers up to $K = 16$
+packed 32-bit candidate words, each encoding a vote count $v$, an angle
+$\theta$, and a radial index $\rho_{\text{addr}}$ representing an infinite
+straight line without endpoints. Because turning these candidates into ego-lane
+geometry involves branch-intensive reasoning on a tiny data volume, it executes
+on the PS (Section~\ref{sec:fpga-partition}) in five steps, followed by
+optional temporal filtering for video streams.
+
+\textbf{Decoding and reprojection.} Each candidate word is unpacked into
+$(v, \theta, \rho_{\text{addr}})$. Because the PL accumulator indexes $\rho$ as
+an unsigned BRAM address $\rho_{\text{addr}} \in [0, 734]$ rather than a
+centered signed index in $[-367, +367]$, decoding first restores the signed
+distance $\rho = 2(\rho_{\text{addr}} - 367)$ (Section~\ref{sec:fpga-hough}).
+Solving Equation~\eqref{eq:fpga-hough-centre} for $x$ then reprojects each line
+back into image coordinates:
+\begin{equation}
+    x(y) = x_c + \frac{\rho - (y - y_c)\,\sin\theta}{\cos\theta}.
+    \label{eq:fpga-post-xy}
+\end{equation}
+Evaluating Equation~\eqref{eq:fpga-post-xy} at upper and lower reference rows
+$y_{\text{top}}$ and $y_{\text{bot}}$ reduces every candidate to the pair
+$(x_{\text{top}}, x_{\text{bot}})$. Because $y_{\text{bot}}$ sits at the bottom
+edge of the frame below the voting band $[y_{\text{cut,top}}, y_{\text{cut,bot}}]$,
+$x_{\text{bot}}$ extrapolates the infinite line and is accordingly less
+reliable near the vehicle hood.
+
+\textbf{Candidate filtering.} Four guards prune non-lane lines:
+\begin{itemize}
+    \item \textbf{Vote floors:} discards empty entries and weak peaks below
+    either an absolute floor or a relative fraction of the frame's strongest
+    peak (looser than the PL valid-count ratio so dashed markings survive).
+    \item \textbf{Near-horizontal rejection:} drops angles near $90^\circ$
+    (horizon, overpasses, hood edges), also keeping $\cos\theta$ away from zero
+    in Equation~\eqref{eq:fpga-post-xy}.
+    \item \textbf{Near-vertical rejection:} drops angles near $0^\circ$ or
+    $180^\circ$ (poles, building edges) that the single PL skip band cannot
+    remove (Section~\ref{sec:fpga-hough}).
+    \item \textbf{Bottom-abscissa limit:} drops lines whose $x_{\text{bot}}$
+    falls outside $[-350,\; W + 350]$ (within a $350$-px margin beyond each
+    frame edge for off-center vehicles).
+\end{itemize}
+Surviving candidates are labeled \textit{left} ($\theta < 90^\circ$) or
+\textit{right} ($\theta > 90^\circ$) by their direction of lean.
+
+\textbf{Clustering.} Because one bright marking often produces several adjacent
+peaks within the Top-$16$ list, clustering merges near-duplicate detections
+before pair selection. Processed in decreasing vote order, each line joins the
+closest same-side cluster whose angle and at least one reference abscissa lie
+within tolerance, or starts a new cluster. Each cluster's representative line
+is reconstructed from the vote-weighted averages of $x_{\text{bot}}$ and
+$x_{\text{top}}$ across its members, retaining the maximum member vote count as
+its strength.
+
+\textbf{Ego lane selection.} Distinct from clustering, this step selects the
+single left--right cluster pair that encloses the ego lane. After discarding
+left clusters lying far to the right of $x_c$ (and symmetrically for right
+clusters), every left--right pair is tested for geometric feasibility: its
+lower-row lane width $w = x^{R}_{\text{bot}} - x^{L}_{\text{bot}}$ must lie in
+$[350, 1600]$~px, and the two lines must intersect at a \textbf{vanishing
+point} $(x_{\text{vp}}, y_{\text{vp}})$ within a central region near the
+horizon. Admissible pairs are ranked by minimizing
+\begin{equation}
+    J = \lambda_{c}\left| c_{\text{bot}} - x_c \right| + \lambda_{w}\, w + P_{\text{out}} - \lambda_{v} \min(v_L, v_R),
+    \label{eq:fpga-post-score}
+\end{equation}
+where $c_{\text{bot}} = \tfrac{1}{2}(x^{L}_{\text{bot}} + x^{R}_{\text{bot}})$
+is the lane center, $P_{\text{out}}$ penalizes pairs that fail to bracket
+$x_c$, $v_L$ and $v_R$ are the cluster vote strengths, and
+$(\lambda_c, \lambda_w, \lambda_v) = (0.5, 1.0, 0.15)$ are fixed weights.
+Because $\lambda_w$ carries the
+largest weight, minimizing $J$ favors the innermost valid pair bracketing the
+vehicle rather than wider pairs spanning adjacent lanes or road edges.
+
+Figure~\ref{fig:fpga-post-ego} illustrates this selection on a representative
+road frame where clustering yields two left clusters (0 and 3) and two right
+clusters (1 and 2) between $y_{\text{top}} = 450$ and $y_{\text{bot}} = 719$.
+Pairing the outer boundaries (Clusters~3 and~2, $1902$~px) exceeds the
+$1600$-px limit and is rejected; among the three remaining valid pairs,
+Clusters~0 and~1 form the narrowest admissible pair ($856$~px, versus $1294$~px
+and $1464$~px for the wider combinations) while converging at vanishing point
+$(626, 433)$ near the frame center, and are therefore selected. If no pair is
+admissible, the stage falls back to a single surviving boundary and estimates
+the lane center by offsetting it by half a nominal lane width.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{graphics/lane/ego_lane_selection.png}
+    \caption{Ego lane selection after clustering on a representative road frame, choosing the innermost valid pair (Clusters~0 and~1) over outer clusters (Clusters~2 and~3).}
+    \label{fig:fpga-post-ego}
+\end{figure}
+
+\textbf{Output computation.} The selected lane is reported to the control layer
+as five per-frame quantities---with offset and width in pixels and heading in
+degrees, as the camera is uncalibrated:
+\begin{itemize}
+    \item \textbf{Status:} \textit{Both} (valid pair), \textit{Left only} or
+    \textit{Right only} (single-boundary fallback), or \textit{Lost} (no valid
+    boundary; remaining outputs ignored).
+    \item \textbf{Offset ($d$), heading ($\psi$), and width ($w$):}
+    \begin{align}
+        d &= x_c - c_{\text{bot}}, \qquad c_{\text{bot}} = \frac{x^{L}_{\text{bot}} + x^{R}_{\text{bot}}}{2},
+        \label{eq:fpga-post-offset} \\
+        \psi &= \arctan \frac{c_{\text{top}} - c_{\text{bot}}}{y_{\text{bot}} - y_{\text{top}}},
+        \label{eq:fpga-post-heading} \\
+        w &= x^{R}_{\text{bot}} - x^{L}_{\text{bot}},
+        \label{eq:fpga-post-width}
+    \end{align}
+    where $d > 0$ indicates displacement to the right of the lane center and
+    $c_{\text{top}}$ is the lane center at $y_{\text{top}}$.
+    \item \textbf{Confidence ($\kappa$):}
+    \begin{equation}
+        \kappa = \lambda_1 s_v + \lambda_2 s_w + \lambda_3 s_p, \qquad \lambda_1 + \lambda_2 + \lambda_3 = 1,
+        \label{eq:fpga-post-conf}
+    \end{equation}
+    with fixed weights $(\lambda_1, \lambda_2, \lambda_3) = (0.4, 0.3, 0.3)$,
+    combining vote strength ($s_v$), agreement with nominal lane width ($s_w$),
+    and vanishing-point centering ($s_p$), clamped to a positive floor whenever
+    a lane is reported. Unlike offline ground-truth \textit{accuracy}
+    (Chapter~\ref{ch:implementation}), \textit{confidence} is computed
+    on-board without labels and can remain high on geometrically plausible
+    false edges.
+\end{itemize}
+
+\textbf{Temporal filtering and limitations.} For video streams, a lightweight
+tracker smooths $(x_{\text{bot}}, x_{\text{top}})$ of each boundary with a
+first-order exponential moving average, rejects abrupt single-frame jumps, and
+holds the last valid boundary across brief dropouts before degrading the
+status. Two limitations follow directly from Section~\ref{sec:fpga-hough}:
+straight-line modeling fits curved lanes only near the vehicle, and purely
+geometric checks cannot semantically reject structured clutter such as shadows
+or adjacent vehicles (quantified in Chapter~\ref{ch:implementation} and
+revisited in Chapter~\ref{ch:conclusion}).
+
+\par\endgroup
+
+\section{Control and Embedded Subsystem Design}
+\label{sec:control_design}
+
+\begingroup\sloppy
+\subsection{Vehicle Geometry}
+\label{sec:steering-geometry}
+
+The steering calculation begins with the geometry of the vehicle rather than with the steering command itself. When the front wheels turn, the vehicle changes its orientation and follows a curved path. To describe this motion, a reference point must be chosen: different locations on a rigid vehicle have different velocities during a turn even though they belong to the same body.
+
+The model uses three points along the longitudinal centerline: \(O\), the midpoint of the rear axle; \(A\), the midpoint of the front axle; and \(I\), the point midway between these axles. The distance \(OA = L\) is the wheelbase. The distance \(OI = l_{I}\) determines where the position used in the mathematical model is located relative to the rear axle. In the midpoint configuration \(l_I=L/2\). The symbol \(I\) denotes the geometric midpoint, not necessarily the center of mass.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=3,viewport=67.5 407.890 528.5 543.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Reference points and instantaneous turning geometry. Wheel outlines are schematic; the angle \(\gamma\) refers to the equivalent front-axle direction.}
+  \label{fig:steering-original-2.1}
+\end{figure}
+
+\subsubsection{Notation and Role of the Reference Points}
+The rear axle reference is particularly useful because the ideal rear wheels are aligned with the body. The midpoint \(I\) is the reference for the position equations and the avoidance path. The front axle midpoint \(A\) supplies the geometric direction associated with the steering angle. The calculations relate these locations without treating their velocities as identical.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Symbol} & \textbf{Meaning in this report} \\
+\midrule
+\(O,I,A\) & Rear axle midpoint, vehicle midpoint and front axle midpoint \\
+\(L,l_I\) & Wheelbase and distance from \(O\) to \(I\) (m) \\
+\(R_O,R_I,R_A\) & Instantaneous turning radii at the respective points (m) \\
+\(\gamma,\psi,\beta\) & Equivalent steering angle, yaw angle and relative velocity direction angle (rad) \\
+\(v_O,v_I\) & Speed at the rear axle midpoint and vehicle midpoint (m/s) \\
+\(\omega\) & Angular velocity of the rigid vehicle (rad/s) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Coordinate Reference and Motion Variables}
+\label{sec:steering-coordinates}
+
+\subsubsection{Position and Orientation}
+The position variables \(x ( t\)) and \(y ( t\)) in the original motion equations refer to point \(I\). A stationary Cartesian coordinate system provides the axes relative to which this position is described. The body axis, by contrast, rotates as the vehicle turns. Its orientation relative to the positive stationary \(x\)-axis is the yaw angle \(\psi ( t\)).
+
+The direction of the velocity vector at \(I\) is not generally the same as the direction of the vehicle centerline. During a turn, the velocity is tangent to the instantaneous circular motion at that point. The angle between the body direction and the velocity of \(I\) is denoted by \(\beta ( t\)). Therefore the direction of this velocity relative to the stationary \(x\)-axis is \(\psi ( t ) + \beta ( t\)).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=4,viewport=67.5 392.890 528.5 530.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Yaw and velocity direction at the selected reference point. The directions are illustrative; \(\beta\) and \(\gamma\) follow the geometric relationship derived later.}
+  \label{fig:steering-original-3.1}
+\end{figure}
+
+\subsubsection{Projection of the Velocity Vector}
+\textbf{Mathematical principle: Cartesian vector projection.} For a vector of magnitude \(v\) making an angle \(\theta\) with the positive horizontal axis, its horizontal and vertical components are \(v \cos \theta\) and \(v \sin \theta\). These expressions follow from the definitions of cosine and sine as the adjacent and opposite sides of a right triangle divided by its hypotenuse.
+
+The velocity vector is the time derivative of the position vector. Applying the projection principle to the velocity at \(I\), with magnitude \(v_{I} ( t\)) and direction \(\psi ( t ) + \beta ( t\)), gives the two starting equations of the model:
+
+\[
+\begin{aligned}
+\dot{x}&=v_I(t)\cos\bigl(\psi(t)+\beta(t)\bigr),\\ \dot{y}&=v_I(t)\sin\bigl(\psi(t)+\beta(t)\bigr).
+\end{aligned}
+\]
+The dot denotes differentiation with respect to time, so \(\dot{x}\) and \(\dot{y}\) have units of m/s. These are not two independently commanded velocities; they are components of the same velocity vector. The remaining problem is to express \(v_{I}\) and \(\beta\) in terms of the available rear-axle velocity and steering angle. This is the purpose of Sections~\ref{sec:steering-ackermann} and~\ref{sec:steering-kinematics}.
+
+\subsection{Vehicle Kinematic Modeling}
+\label{sec:steering-kinematics}
+
+\subsubsection{Velocity at Point I}
+The objective is to determine the velocity of the chosen position reference \(I\) from the rear-axle velocity \(v_{O}\). This is necessary because the two points describe different aspects of the same motion: the rear axle supplies the longitudinal reference, while \(I\) supplies the position used later in the path model.
+
+From the circular motion relation \eqref{eq:steering-original-1}, the respective angular velocities can be written as \(\omega _{O} = v_{O}/R_{O}\) and \(\omega _{I} = v_{I}/R_{I}\). Equation \eqref{eq:steering-original-3} states that these angular velocities must be equal, so that \(v_I=v_OR_I/R_O\). Substituting \eqref{eq:steering-original-2} and \eqref{eq:steering-original-5} gives the exact speed relationship
+
+\[
+\boxed{v_I=v_O\sqrt{1+\left(\frac{l_I}{L}\tan\gamma\right)^2}.}
+\]
+The cancellation of the common turning-radius factor is significant: the final expression requires only the wheelbase, reference point offset, steering angle and rear axle speed. No explicit turning-center coordinate is needed. For forward motion, the square root is at least one. The speed of \(I\) is therefore at least as large as the speed at \(O\). This does not mean the vehicle has two independent forward velocities; it follows directly from the different radii of two points on a rotating body.
+
+At \(\gamma=0\), the formula gives \(v_{I} = v_{O}\). This is consistent with straight-line motion and remains well defined even though the radius formula in \eqref{eq:steering-original-2} is not defined at zero. The derivation uses forward motion and ideal rolling.
+
+\subsubsection{Velocity Direction Angle \(\beta\)}
+The velocity at \(I\) is perpendicular to its turning radius. Since the velocity at \(O\) is perpendicular to \(R_{O}\) and lies along the vehicle centerline, the angle between the two velocity directions equals the angle between their two radii. The right triangle with perpendicular sides \(R_{O}\) and \(l_{I}\) therefore gives
+
+\[
+\begin{aligned}
+\tan\beta&=\frac{l_I}{R_O}\\ &=\frac{l_I}{L}\tan\gamma.
+\end{aligned}
+\]
+Applying the inverse tangent gives the relationship:
+
+\[
+\boxed{\beta(\gamma)=\arctan\left(\frac{l_I}{L}\tan\gamma\right).}
+\]
+The inverse tangent returns the angle associated with the ratio of the opposite and adjacent sides. For small ordinary steering angles the direction of \(\beta\) agrees with the direction of \(\gamma\). In straight motion both angles are zero. The angle \(\beta\) in this model describes the geometry of the velocity at point \(I\); it does not imply lateral tire slip.
+
+\subsubsection{Yaw Rate}
+The yaw angle \(\psi\) describes the orientation of the body. Its time derivative \(\dot{\psi}\) is the angular velocity \(\omega\) of the vehicle. Substituting the rear-axle radius from \eqref{eq:steering-original-2} into \eqref{eq:steering-original-1} yields
+
+\[
+\boxed{\dot{\psi}=\frac{v_O}{L}\tan\gamma.}
+\]
+This form also gives a signed yaw rate when the steering sign distinguishes left and right turns. The yaw rate is proportional to the rear axle velocity for a fixed steering angle. Its value is zero for a stationary vehicle or a zero steering angle under the ideal model.
+
+The three relationships established in this section connect the measured or estimated rear axle speed and the steering angle to the midpoint speed, its velocity direction and the change in body orientation. They are the quantities substituted into the position equations in Section~\ref{sec:steering-compensation}.
+
+\subsection{Taylor Approximation and Model Compensation}
+\label{sec:steering-compensation}
+
+\subsubsection{Approximation of Midpoint Velocity}
+Applying the small-angle approximation of the tangent and the first-order Maclaurin approximation of the square root (Section~\ref{sec:steering-taylor}) to the exact midpoint speed of Section~\ref{sec:steering-kinematics}, with the temporary coefficient \(a=(l_I/L)^2\) and \(x=a\gamma^2\), results in the expression:
+
+\begin{equation}
+\boxed{v_I\approx v_O\left(1+\frac{(l_I/L)^2}{2}\gamma^2\right).}
+\label{eq:steering-original-7}
+\end{equation}
+Although the square-root approximation is first order with respect to its own argument, the resulting velocity correction is second order with respect to \(\gamma\). The tangent remainder is cubic; squaring the tangent introduces an error of order \(\gamma ^{4}\). The square-root remainder is also of order \(\gamma ^{4}\) after substituting \(a\gamma ^{2}\). Thus the retained quadratic velocity correction is consistent through second order near zero. This explains why a linear term in \(\gamma\) does not appear in Equation \eqref{eq:steering-original-7}.
+
+The correction is even in the steering angle: equal magnitudes of left and right steering give the same ideal midpoint speed for a fixed \(v_{O}\). The term becomes zero at straight motion, and the approximation returns the rear axle speed. It is a geometric approximation, not yet the calibrated velocity model.
+
+\subsubsection{Approximation of the Angle \(\beta\)}
+Replacing tan \(\gamma\) by \(\gamma\) for small steering angles in the exact direction-angle relationship of Section~\ref{sec:steering-kinematics} leaves a nonlinear function, the inverse tangent. For \(f(x)=\arctan x\), the function value and derivative are
+
+\[
+f(0)=0,\quad f'(x)=\frac{1}{1+x^2},\quad f'(0)=1.
+\]
+Its first-order Maclaurin approximation is \(\arctan x\approx x\). As an odd function, its next possible nonzero term is cubic. Substituting \(x = ( l_{I}/L ) \gamma\) gives
+
+\begin{equation}
+\boxed{\beta(\gamma)=\frac{l_I}{L}\gamma+O(\gamma^3),\qquad \gamma\to0.}
+\label{eq:steering-original-6}
+\end{equation}
+Equation \eqref{eq:steering-original-6} shows that, near zero, the midpoint velocity direction changes approximately in proportion to the equivalent steering angle. The coefficient \(l_{I}/L\) is the proportionality factor, arising from the location of \(I\) on the vehicle. Unlike the velocity correction in \eqref{eq:steering-original-7}, the direction correction changes sign when the steering direction changes.
+
+\subsubsection{Substitution into the Position Equation}
+The longitudinal position equation defined in Section~\ref{sec:steering-coordinates} is \(\dot{x}=v_I(t)\cos(\psi(t)+\beta(t))\). It requires both the speed of \(I\) and its direction in the stationary frame. The objective of this step is to express those two quantities directly using \(v_{O} , \gamma\) and the vehicle geometry.
+
+Substituting the second-order speed approximation \eqref{eq:steering-original-7} and the first-order direction-angle approximation \eqref{eq:steering-original-6} gives
+
+\[
+\dot{x}\approx v_O\left(1+\frac{(l_I/L)^2}{2}\gamma^2\right)\cos\left(\psi+\frac{l_I}{L}\gamma\right).
+\]
+The derivation introduces two constants to separate the geometric terms from the steering variable:
+
+\[
+k_v=\frac{(l_I/L)^2}{2},\qquad k_\beta=\frac{l_I}{L}.
+\]
+The first coefficient scales the quadratic change in midpoint speed; the second scales the linear change in velocity direction. Both are dimensionless geometric quantities when the angle is measured in radians. Substituting these definitions produces the reduced expression
+
+\[
+\dot{x}\approx v_O(1+k_v\gamma^2)\cos(\psi+k_\beta\gamma).
+\]
+The reduction keeps the sine and cosine projections exact as functions of their approximate arguments. It does not approximate yaw \(\psi\) as a small angle. The small-angle assumption applies to steering \(\gamma\) and the resulting relative direction angle \(\beta\), not to the absolute vehicle orientation.
+
+\subsubsection{Steering Command Conversion and Compensation}
+The reduced kinematic expression still uses \(\gamma\), the actual equivalent steering angle. The input provided to the steering mechanism is instead represented by the command \(d\). The model introduces an approximate conversion between the two quantities:
+
+\[
+\gamma\approx k_s(d+p_8).
+\]
+Here \(k_{s}\) is the conversion gain from the steering command to the actual steering angle. The offset \(p_{8}\) is included inside the parentheses to compensate a systematic shift in the command value corresponding to straight steering. It must have the same unit or command representation as \(d\). The gain converts the corrected command to an angle. The relationship is a proposed calibration model, not an experimentally verified conversion law.
+
+\subsubsection{Compensation of the Velocity Term}
+The velocity correction in the reduced equation is \(k_{v}\gamma ^{2}\). Substitution of the steering conversion gives
+
+\[
+\begin{aligned}
+k_v\gamma^2&\approx k_v\left[k_s(d+p_8)\right]^2\\ &=k_vk_s^2(d+p_8)^2.
+\end{aligned}
+\]
+Since \(k_{v}\) and \(k_{s}\) are constants in this model, they can be combined into one parameter:
+
+\[
+p_2=k_vk_s^2=\frac{(l_I/L)^2}{2}k_s^2.
+\]
+The velocity term therefore becomes
+
+\begin{equation}
+\boxed{k_v\gamma^2\approx p_2(d+p_8)^2.}
+\label{eq:steering-original-8}
+\end{equation}
+The parameter \(p_{2}\) combines the geometric influence of the reference point location with the conversion from steering command to steering angle. It multiplies the square of the corrected command because the speed correction was originally second order in \(\gamma\).
+
+\subsubsection{Compensation of the Velocity Direction Term}
+The relative direction correction in the cosine argument is \(k_\beta\gamma\). Using the same steering command conversion gives
+
+\[
+k_\beta\gamma\approx k_\beta k_s(d+p_8).
+\]
+Define the combined coefficient
+
+\[
+p_3=k_\beta k_s=\frac{l_I}{L}k_s.
+\]
+Consequently,
+
+\begin{equation}
+\boxed{k_\beta\gamma\approx p_3(d+p_8).}
+\label{eq:steering-original-9}
+\end{equation}
+The coefficient \(p_{3}\) has a different function from \(p_{2}\). It converts the corrected steering command to a relative direction-angle correction, whereas \(p_{2}\) converts the squared command into a speed correction. The same offset \(p_{8}\) appears in both expressions because they originate from the same steering conversion.
+
+\subsubsection{Compensated Position Derivatives}
+The model introduces two additional parameters: \(p_{1}\), a velocity calibration factor, and \(p_{9}\), a yaw-angle calibration offset. The velocity factor multiplies \(v_{O}\) to allow a systematic scale adjustment. The angle offset is added to the direction used in the sine and cosine projections. These parameters are model terms whose numerical values require calibration; no numerical fitted values are given in the derivation.
+
+Substitute Equations \eqref{eq:steering-original-8} and \eqref{eq:steering-original-9} into the reduced longitudinal position equation, and include the two calibration terms. The resulting expression is
+
+\begin{equation}
+\dot{x}=p_1v_O\left[1+p_2(d+p_8)^2\right]\cos\bigl(\psi+p_3(d+p_8)+p_9\bigr).
+\label{eq:steering-original-10}
+\end{equation}
+The corresponding lateral component follows from the original sine projection. The same calibrated speed magnitude and the same corrected direction must appear in both position equations, since the two components describe a single velocity vector. Thus,
+
+\begin{equation}
+\dot{y}=p_1v_O\left[1+p_2(d+p_8)^2\right]\sin\bigl(\psi+p_3(d+p_8)+p_9\bigr).
+\label{eq:steering-original-11}
+\end{equation}
+In these equations, the expression outside the trigonometric function represents the modeled speed at the vehicle midpoint. The argument of the trigonometric function represents the modeled velocity direction relative to the stationary coordinate axes. The equality signs in \eqref{eq:steering-original-10} and \eqref{eq:steering-original-11} define the compensated model; they do not imply an exact physical identity for the actual vehicle.
+
+\subsubsection{Yaw Rate Compensation}
+The exact yaw-rate relationship obtained in Section~\ref{sec:steering-kinematics} is
+
+\[
+\dot{\psi}=\frac{v_O}{L}\tan\gamma.
+\]
+Applying the first-order Maclaurin approximation of tangent gives
+
+\[
+\dot{\psi}\approx\frac{v_O}{L}\gamma.
+\]
+Using the same command-to-angle conversion as in the position equations yields
+
+\[
+\dot{\psi}\approx\frac{v_O}{L}k_s(d+p_8).
+\]
+The constant coefficient \(k_{s}/L\) combines the steering conversion gain with the wheelbase. In the model it is grouped as \(p_{4}\):
+
+\[
+p_4=\frac{k_s}{L}.
+\]
+The final yaw-rate model is
+
+\begin{equation}
+\boxed{\dot{\psi}\approx p_4v_O(d+p_8).}
+\label{eq:steering-original-12}
+\end{equation}
+For a given rear axle velocity, this expression is linear in the corrected steering command. The yaw-rate coefficient is not the same as the direction-angle coefficient \(p_{3}\): \(p_{3}\) contributes an angle inside the position projection, while \(p_{4}v_{O} ( d + p_{8}\)) describes the rate at which the vehicle orientation changes.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+\textbf{Parameter} & \textbf{Definition / role} & \textbf{Meaning in the compensated model} \\
+\midrule
+\(p_1\) & Velocity calibration & Scale factor applied to rear axle speed \\
+\(p_2\) & \(k_vk_s^2\) & Quadratic speed correction \\
+\(p_3\) & \(k_\beta k_s\) & Relative direction-angle correction \\
+\(p_4\) & \(k_s/L\) & Yaw rate conversion coefficient \\
+\(p_8\) & Command offset & Compensates steering-command zero error \\
+\(p_9\) & Yaw offset & Calibrates the orientation used in position projections \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\subsection{Velocity-Dependent Steering Angle Bounding}
+\label{sec:steering-bounding}
+
+\subsubsection{Problem Concept and Lateral Acceleration}
+Section~\ref{sec:steering-compensation} establishes the conversion from the steering command \(d\) to the equivalent steering angle \(\gamma = k_{s} ( d + p_{8}\))~\cite{voros2023,polack2018}. This relationship does not restrict the requested angle when the vehicle speed changes. The purpose of bounding is to determine the largest admissible steering magnitude at the current rear-axle speed, without modifying the previously derived kinematic equations.
+
+\textbf{Mathematical principle: normal acceleration.} For planar motion, the velocity direction changes when a point travels along a curved path. Its normal acceleration has magnitude \(a_{n} = v^{2}/R\), where \(R\) is the instantaneous radius of curvature. This follows from \(a_{n} = v\omega\) and \(v = R\omega\) in circular motion. At point \(O\), the no-lateral-slip assumption makes the velocity parallel to the vehicle body. Using the Ackermann relationship \(R_{O} = L/| \tan \gamma |\) gives the magnitude of the lateral acceleration at \(O\):
+
+\[
+|a_{y,O}|=\frac{v_O^2}{R_O}.
+\]
+Substitution of the radius yields
+
+\begin{equation}
+\boxed{|a_{y,O}|=\frac{v_O^2}{L}|\tan\gamma|.}
+\label{eq:steering-original-17}
+\end{equation}
+At a fixed steering angle, doubling the speed multiplies the lateral acceleration by four. Therefore, the steering angle must decrease as speed increases if the acceleration is to remain within a prescribed limit.
+
+\subsubsection{Derivation of the Velocity-Dependent Limit}
+Let \(a_{y,\max} >\) 0 denote the selected maximum modeled lateral acceleration at \(O\). For \(v_{O}\) \(\ne\) 0, the requirement \(|a_{y,O}| \leq a_{y,\max}\) implies
+
+\[
+\frac{v_O^2}{L}|\tan\gamma|\leq a_{y,\max}\quad\Rightarrow\quad |\tan\gamma|\leq\frac{La_{y,\max}}{v_O^2}.
+\]
+The tangent is strictly increasing for angles in \((-\pi/2,\pi/2)\); applying its inverse gives \(|\gamma|\leq\arctan(La_{y,\max}/v_O^2)\). This bound tends to \(90^\circ\) as the speed tends to zero, which exceeds the range of a typical steering mechanism. Let \(0<\gamma_{\max}<\pi/2\) denote the mechanical limit of the equivalent steering angle. Combining the two restrictions gives
+
+\begin{equation}
+\boxed{\gamma_{\mathrm{bound}}(v_O)=\min\left(\gamma_{\max},\arctan\frac{La_{y,\max}}{v_O^2}\right),\quad v_O\ne0.}
+\label{eq:steering-original-18}
+\end{equation}
+At standstill, \(\gamma _{\mathrm{bound}} (0) = \gamma _{\max}\) because the modeled lateral acceleration is zero. For the selected RC-car model, assume a symmetric mechanical interval \(- 30 {}^{\circ}\leq \gamma \leq +30 {}^{\circ} ( \gamma _{\max} = 30 {}^{\circ}\)). At any speed, the admissible interval is [\(-\gamma _{\mathrm{bound}}, + \gamma _{\mathrm{bound}}\)], where \(\gamma\) is the request and \(\gamma _{\mathrm{bound}}\) is the nonnegative limit magnitude.
+
+Scope. The acceleration is evaluated at \(O\), not at \(I\) or at the center of mass. This kinematic restriction alone does not establish tire adhesion or vehicle stability. The limit must be validated on the physical vehicle.
+
+\subsubsection{Hard Saturation of the Requested Steering Angle}
+Once the bound has been calculated, a hard saturation function is applied. This function preserves the original requested angle inside the admissible interval and replaces any value outside it with the nearest endpoint:
+
+\begin{equation}
+\gamma_{\mathrm{limited}}=\begin{cases}-\gamma_{\mathrm{bound}},&\gamma<-\gamma_{\mathrm{bound}},\\ \gamma,&|\gamma|\leq\gamma_{\mathrm{bound}},\\ \gamma_{\mathrm{bound}},&\gamma>\gamma_{\mathrm{bound}}.\end{cases}
+\label{eq:steering-original-19}
+\end{equation}
+The sign of the steering request is preserved. For example, if the calculated bound is 5.\(48^\circ\), a request of \(20^\circ\) becomes 5.\(48^\circ\), whereas a request of \(3^\circ\) remains unchanged. No additional compensation coefficient is required. The function is particularly straightforward to implement with comparisons and selection operations.
+
+\subsubsection{Limitation of the Steering Command}
+The same bound can be applied directly to the command \(d\) using the existing conversion \(\gamma\) = \(k_{s} ( d + p_{8}\)). Assuming \(k_{s} >\) 0, the inequality \(-\gamma _{\mathrm{bound}} \leq k_{s} ( d + p_{8} ) \leq \gamma _{\mathrm{bound}}\) yields
+
+\begin{equation}
+d_{\min}(v_O)=-\frac{\gamma_{\mathrm{bound}}(v_O)}{k_s}-p_8.
+\label{eq:steering-original-20}
+\end{equation}
+\begin{equation}
+d_{\max}(v_O)=\frac{\gamma_{\mathrm{bound}}(v_O)}{k_s}-p_8.
+\label{eq:steering-original-21}
+\end{equation}
+The command sent to the steering system is obtained by clipping the requested command to this interval:
+
+\begin{equation}
+d_{\mathrm{limited}}=\min\bigl(d_{\max},\max(d_{\min},d)\bigr).
+\label{eq:steering-original-22}
+\end{equation}
+The corresponding angle is \(k_{s} ( d_{\mathrm{limited}} + p_{8}\)). Thus, limiting the command is equivalent to limiting the angle when the assumed calibration is valid. Any separate actuator command limits must also be respected.
+
+\subsection{Obstacle Position and Avoidance Targets}
+\label{sec:steering-obstacle}
+
+\subsubsection{Obstacle Position Relative to the Vehicle}
+The next part of the derivation changes from vehicle motion modeling to the geometric definition of an avoidance maneuver. The position of the obstacle must first be expressed relative to the vehicle so that a suitable lateral displacement can be selected.
+
+The position reference is the midpoint \(I\) between the front and rear axles. The local longitudinal axis \(x\) points forward and the local lateral axis \(y\) points to the left of the vehicle. The AI module is assumed to provide the obstacle coordinates (\(x_{\mathrm{AI}}, y_{\mathrm{AI}}\)) directly in this vehicle-relative coordinate system, with \(I\) as the origin and both components expressed in metres.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=23,viewport=67.5 340.890 528.5 533.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Local obstacle coordinates supplied by the AI module, referenced to the vehicle midpoint \(I\). The drawing is schematic.}
+  \label{fig:steering-original-7.1}
+\end{figure}
+
+\textbf{Mathematical principle: Cartesian position vector.} A two-dimensional position is represented by its longitudinal and lateral components with respect to a specified origin. Since the AI output is already defined in the coordinate frame of \(I\), the obstacle position is used directly:
+
+\[
+\mathbf{p}_{\mathrm{obs}}=\begin{bmatrix}x_{\mathrm{obs}}\\y_{\mathrm{obs}}\end{bmatrix}=\begin{bmatrix}x_{\mathrm{AI}}\\y_{\mathrm{AI}}\end{bmatrix}.
+\]
+The longitudinal coordinate determines how far ahead of the vehicle the obstacle lies, while the lateral coordinate determines its position relative to the vehicle centerline. These two components are used in the avoidance-target calculations in the following clearance and avoidance-target calculations. No additional sensor multiplication or camera-to-midpoint offset is applied in this expression.
+
+\textbf{Interface assumption.} The AI coordinates must already be metric and referenced to \(I\). If the raw AI output is camera-relative or pixel-based, it must be converted upstream before the position vector is used.
+
+The following clearance and avoidance-target calculations use the vehicle-relative coordinates \(x_{\mathrm{obs}} = x_{\mathrm{AI}}\) and \(y_{\mathrm{obs}} = y_{\mathrm{AI}}\) defined earlier in this section.
+
+\subsubsection{Lateral Safety Distance}
+An avoidance path cannot be designed using only the center position of the obstacle, because both the vehicle and obstacle have a nonzero width. The approach considers the lateral distance needed for the vehicle to pass alongside an obstacle when their longitudinal directions are approximately parallel.
+
+Let \(W\) be the vehicle width, \(w_{\mathrm{obs}}\) the obstacle width, and \(m\) the additional safety margin. The vehicle extends laterally by \(W/2\) from its centerline, while the obstacle extends by \(w_{\mathrm{obs}}/2\) from its center. For their lateral boundaries not to overlap, the center-to-center separation must be at least the sum of these half-widths. The safety margin increases the required separation to provide additional clearance.
+
+\begin{equation}
+d_{\mathrm{safe}}\geq\frac{W}{2}+\frac{w_{\mathrm{obs}}}{2}+m.
+\label{eq:steering-original-13}
+\end{equation}
+The inequality permits a distance larger than the minimum geometric requirement. It describes
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=24,viewport=67.5 418.890 528.5 511.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Conceptual lateral separation used in Equation \eqref{eq:steering-original-13}: the sum of the two half-widths and an additional clearance.}
+  \label{fig:steering-original-7.2}
+\end{figure}
+
+lateral clearance under the parallel-passing assumption; it does not by itself verify the clearance of every point on a curved trajectory.
+
+\subsubsection{Lateral and Longitudinal Avoidance Targets}
+The obstacle lateral coordinate is \(y_{\mathrm{obs}}\). The derivation defines two possible lateral target positions by adding or subtracting the required safety distance:
+
+\[
+D_L=y_{\mathrm{obs}}+d_{\mathrm{safe}},\qquad D_R=y_{\mathrm{obs}}-d_{\mathrm{safe}}.
+\]
+The positive lateral direction is toward the left. Consequently, \(D_{L}\) describes a target displaced to the left of the obstacle center and \(D_{R}\) describes a target displaced to the right. These are target coordinates for the vehicle midpoint, not steering angles. After one of these values is chosen, the generic symbol \(D\) is used in the path equation.
+
+The longitudinal condition is
+
+\begin{equation}
+S_{\max}\geq x_{\mathrm{obs}}+m_x.
+\label{eq:steering-original-14}
+\end{equation}
+Equation \eqref{eq:steering-original-14} relates the longitudinal bound \(S_{\max}\) to the forward obstacle coordinate and a longitudinal margin \(m_{x}\). The derivation does not specify how to choose the actual maneuver distance \(S\). Thus the distinction between \(S_{\max}\) and \(S\) is retained, and no additional selection rule is assumed.
+
+\subsection{Quintic Reference Path Generation}
+\label{sec:steering-quintic}
+
+\subsubsection{Path Objective}
+After defining a lateral avoidance target, the next objective is to construct a continuous geometric path for point \(I\)~\cite{werling2010}. The derivation defines the starting point as \(I\) = (0, 0) and the desired endpoint as \(I = ( S, D\)), where \(S >\) 0 is a longitudinal maneuver distance and \(D\) is the selected lateral displacement. The path is expressed relative to the initial vehicle position, rather than requiring a global destination coordinate for this calculation.
+
+The variable \(s\) represents the longitudinal path coordinate, varying from zero to \(S\). Since the final model sets \(x_{I} ( s ) = s , s\) is not the actual arc length of the curved trajectory and is not time. The lateral coordinate \(y_{I} ( s\)) must describe how the midpoint moves sideways as its longitudinal position increases. A straight line between the two positions would meet the position constraints but would generally begin and end with a nonzero slope. The boundary conditions in the derivation instead specify a smooth lateral transition with zero slope and zero second derivative at both ends.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=25,viewport=67.5 328.890 528.5 477.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Path objective: reach the lateral target at longitudinal position \(S\) and continue forward. The obstacle placement is illustrative rather than a verified clearance calculation.}
+  \label{fig:steering-original-8.1}
+\end{figure}
+
+\subsubsection{Quintic Polynomial and Boundary Conditions}
+\textbf{Mathematical principle: Polynomial interpolation with}\allowbreak\ \textbf{derivative constraints.} A polynomial of degree five has six independent coefficients. Six independent endpoint conditions can therefore determine a unique such polynomial when the corresponding linear system is nonsingular. In this case, the conditions specify the position, first derivative, and second derivative at each of two distinct longitudinal coordinates.
+
+The model selects the fifth-degree polynomial
+
+\begin{equation}
+y_I(s)=c_0+c_1s+c_2s^2+c_3s^3+c_4s^4+c_5s^5.
+\label{eq:steering-original-15}
+\end{equation}
+The coefficients \(c_{0}\) through \(c_{5}\) are initially unknown. They are determined by the following six conditions:
+
+\[
+\begin{aligned}
+y_I(0)&=0, & y_I(S)&=D,\\ y_I'(0)&=0, & y_I'(S)&=0,\\ y_I''(0)&=0, & y_I''(S)&=0.
+\end{aligned}
+\]
+The position conditions require the curve to begin at the current reference point and end at the selected lateral target. The first derivative \(y_I'(s)=dy_I/ds\) is the slope of the spatial curve, since \(x_I=s\). A zero slope means that the path tangent is parallel to the longitudinal axis at the endpoint. The second derivative describes the change in slope with longitudinal position. A zero second derivative provides a zero-curvature endpoint for this graph, allowing the reference curve to meet a straight segment smoothly in position, slope and second derivative.
+
+These derivatives are spatial rather than temporal. They must not be directly interpreted as lateral velocity or acceleration without a separate relation between \(s\) and time. The conditions are properties of the generated geometric path, not a proof of actual vehicle tracking performance.
+
+\subsubsection{Derivation of the Polynomial Coefficients}
+\textbf{Mathematical principle: Differentiation of a polynomial.} The power rule gives \(d ( s^{n} ) /ds\) = \(ns^{n-1}\). Applying the rule term by term to Equation \eqref{eq:steering-original-15} produces the derivative expressions needed for the boundary conditions.
+
+The first and second derivatives are
+
+\[
+\begin{aligned}
+y_I'(s)&=c_1+2c_2s+3c_3s^2+4c_4s^3+5c_5s^4,\\ y_I''(s)&=2c_2+6c_3s+12c_4s^2+20c_5s^3.
+\end{aligned}
+\]
+At the initial position \(s\) = 0, all terms containing a positive power of \(s\) vanish. Therefore,
+
+\[
+\begin{aligned}
+y_I(0)&=0\Rightarrow c_0=0,\\ y_I'(0)&=0\Rightarrow c_1=0,\\ y_I''(0)&=0\Rightarrow 2c_2=0\Rightarrow c_2=0.
+\end{aligned}
+\]
+The three initial conditions reduce the polynomial to three unknown coefficients:
+
+\[
+y_I(s)=c_3s^3+c_4s^4+c_5s^5.
+\]
+Applying the remaining three conditions at \(s = S\) gives
+
+\[
+\begin{aligned}
+c_3S^3+c_4S^4+c_5S^5&=D,\\ 3c_3S^2+4c_4S^3+5c_5S^4&=0,\\ 6c_3S+12c_4S^2+20c_5S^3&=0.
+\end{aligned}
+\]
+Solving this system and dividing by the corresponding nonzero powers of \(S\) produces the coefficients:
+
+\[
+c_0=c_1=c_2=0,\quad c_3=\frac{10D}{S^3},\quad c_4=\frac{-15D}{S^4},\quad c_5=\frac{6D}{S^5}.
+\]
+The numerical factors 10, \(-\)15, and 6 are therefore determined by the six boundary conditions. They are not arbitrary tuning parameters. Substituting the coefficients back into Equation \eqref{eq:steering-original-15} gives
+
+\[
+y_I(s)=\frac{10D}{S^3}s^3-\frac{15D}{S^4}s^4+\frac{6D}{S^5}s^5.
+\]
+\subsubsection{Normalization and Final Reference Path}
+The derivation introduces the normalized longitudinal coordinate
+
+\[
+\alpha=\frac{s}{S},\qquad 0\leq\alpha\leq1.
+\]
+This transformation maps every maneuver distance \(S >\) 0 to the same dimensionless interval. Factoring out \(D\) from the polynomial gives
+
+\[
+\begin{aligned}
+y_I(s)&=D\left[10\left(\frac{s}{S}\right)^3-15\left(\frac{s}{S}\right)^4+6\left(\frac{s}{S}\right)^5\right]\\ &=D(10\alpha^3-15\alpha^4+6\alpha^5).
+\end{aligned}
+\]
+The shape of the normalized polynomial is fixed; \(D\) scales its lateral displacement, while \(S\) scales its longitudinal extent. A negative \(D\) reverses the lateral direction of the same polynomial shape. The reference path is finally expressed as
+
+\begin{equation}
+\boxed{\begin{aligned}x_I(s)&=s,\\ y_I(s)&=D(10\alpha^3-15\alpha^4+6\alpha^5),\quad \alpha=\frac{s}{S}.\end{aligned}}
+\label{eq:steering-original-16}
+\end{equation}
+\subsubsection{Verification of the Stated Boundary Conditions}
+The final polynomial can be checked directly against the conditions used to derive it. At \(\alpha\) = 0 the position and both derivatives vanish, while at \(\alpha\) = 1 the position is \(y_{I} ( S ) = D (10 - 15 + 6) = D\), the first derivative has the factor 30 \(-\)60 + 30 = 0, and the second derivative has the factor 60 \(-\)180 + 120 = 0. Thus all six stated endpoint conditions are satisfied by Equation \eqref{eq:steering-original-16}. This check verifies the algebraic construction only; it does not establish collision clearance along the entire path or dynamic feasibility of the vehicle.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[page=28,viewport=67.5 567.890 528.5 776.890,clip,width=0.86\linewidth]{graphics/steering/Steering_report.pdf}
+  \caption{Analytical normalized position and slope curves. The slope begins and ends at zero; the lateral position progresses from zero to its target. Normalization by \(D\) assumes \(D\) \(\ne\) 0.}
+  \label{fig:steering-original-8.2}
+\end{figure}
+
+\par\endgroup
+

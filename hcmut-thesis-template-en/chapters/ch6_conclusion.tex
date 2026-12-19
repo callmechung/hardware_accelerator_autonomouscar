@@ -1,14 +1,241 @@
 \chapter{Conclusion and Future Work}
 \label{ch:conclusion}
 
-\section{Summary of Achievements}
-\label{sec:summary_achievements}
-% [TODO: Summarize completed objectives and verified results.]
+This chapter summarizes the Phase 1 results, compares them against the objectives defined in Chapters 1 and 3, and outlines the plan for Phase 2. Section~\ref{sec:ai_conclusion} covers the AI subsystem, while Sections 5.2 and 5.3 cover the FPGA subsystem and the control and embedded subsystem, respectively.
 
-\section{Limitations}
+\section{AI and Computer Vision Subsystem}
+\label{sec:ai_conclusion}
+
+\subsection{Key Achievements}
+\label{sec:key_achievements}
+
+In Phase 1, the AI subsystem completed the full pipeline from data preparation to on-board execution, achieving the following main results:
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item \textbf{Model:} FSNet B2 performs four-class segmentation on 640 $\times$ 320 inputs with 1.32 million parameters and 0.7248 GMAC, which is much smaller than YOLOP (7.9 million) and HybridNets (12.83 million).
+  \item \textbf{Accuracy:} On the 408 BDD100K test images across three seeds in FP32, the model reaches a road IoU of 0.9003 $\pm$ 0.0007 and an ego-lane IoU of 0.8265 $\pm$ 0.0013.
+  \item \textbf{Quantization and Deployment:} The INT8 model runs on the KV260 B4096 DPU with a road IoU of 0.8999, which is nearly unchanged compared to FP32.
+  \item \textbf{On-Board Speed and Power:} DPU inference takes 3.09 ms, while the full AI pipeline takes 69.0 ms (14.5 FPS) on the standard path and 50.4 ms (19.8 FPS) on the fast path. Active power consumption is 5.79 W.
+\end{itemize}
+
+\subsection{Limitations Against Objectives}
 \label{sec:limitations}
-% [TODO: Discuss current scope boundaries or constraints.]
 
-\section{Future Directions}
-\label{sec:future_work}
-% [TODO: Outline potential extensions and improvements.]
+The AI subsystem met its targets for segmentation accuracy, parameter count, and computational cost. However, several system-level objectives remain open at the end of Phase 1. Table~\ref{tab:tab5_1} lists these unmet objectives along with their corresponding upgrade paths in the Phase 2 plan (Table~\ref{tab:tab5_2}).
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Unmet Phase 1 objectives for the AI subsystem.}
+  \label{tab:tab5_1}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm} >{\raggedright\arraybackslash}p{9.0cm}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Upgrade Plan} \\
+    \midrule
+    30 FPS on KV260 & Multi-threaded C++, pipelined stages, and PL pre-processing (Weeks 3--10)  \\
+    Run on custom CNN IP & Verify layer-by-layer against the reference model and run the full network (Weeks 15--18)  \\
+    Live camera stream & Capture continuous frames from a webcam (Weeks 3--6)  \\
+    Send outputs to the controller & Calibrate the camera and transmit packets over UART (Weeks 7--10)  \\
+    Evaluate on vehicle images & Collect images from the vehicle camera, split an independent test set, and fine-tune (Weeks 11--14)  \\
+    Test-free INT8 results & Rebuild the calibration set and re-evaluate (Weeks 1--2)  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Phase 2 Plan}
+\label{sec:phase2_plan}
+
+Phase 2 runs from January to early June 2027, as detailed in Table~\ref{tab:tab5_2}. The plan prioritizes on-board speed first, followed by controller outputs and vehicle-domain data, and finishes with the custom CNN IP and closed-loop driving. Tasks in Weeks 7--10 and Weeks 15--18 depend on the FPGA subsystem IPs. If an IP is not ready in time, the DPU remains the baseline so that other tasks are not blocked.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{6.6cm} >{\raggedright\arraybackslash}p{4.0cm}@{}}
+  \caption{Phase 2 plan for the AI, FPGA, and control subsystems.}\label{tab:tab5_2}\\
+  \toprule
+  \textbf{Weeks (Dates)} & \textbf{Tasks} & \textbf{Target Deliverables} \\
+  \midrule
+  \endfirsthead
+  \caption[]{Phase 2 plan for the AI, FPGA, and control subsystems (continued).}\\
+  \toprule
+  \textbf{Weeks (Dates)} & \textbf{Tasks} & \textbf{Target Deliverables} \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+
+        1--2 (Jan 4 -- Jan 17) & Rebuild the calibration set without test images, re-quantize, and re-measure. Try QAT if adjacent-lane IoU still drops noticeably & Updated INT8 and DPU metrics with zero test-set overlap \\
+    3--6 (Jan 18 -- Feb 14) & Rewrite the A53 pipeline in multi-threaded C++ with overlapping stages, and capture continuous frames from a webcam & AI pipeline reaching at least 30 FPS with a live camera \\
+    7--10 (Feb 15 -- Mar 14) & Calibrate the camera, convert masks into lane centers and obstacle distances in cm, transmit over UART, and integrate the PL pre-processing IP & Controller receives valid packets every frame, and the PL pre-processing IP matches the reference function bit-for-bit \\
+    11--14 (Mar 15 -- Apr 11) & Collect and label images from the vehicle camera, split an independent test set by video clip, fine-tune, and re-quantize & IoU on the vehicle test set and its gap relative to BDD100K \\
+    15--18 (Apr 12 -- May 9) & Run FSNet B2 on the custom CNN IP and verify every layer against the reference model & Match with the reference model, plus latency and resource comparisons against the DPU \\
+    19--20 (May 10 -- May 23) & Run closed-loop tests on the vehicle with the control subsystem for lane following and obstacle handling & End-to-end camera-to-control latency, FPS, and power consumption \\
+    21--22 (May 24 -- Jun 6) & Run final system measurements and complete the thesis report and paper draft & Final thesis report \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{FPGA subsystem}} \\
+    7--10 (Feb 15 -- Mar 14) & Let the PL accept RGB or camera pixels directly, remove the Python packing step, and move network resizing and normalization into the PL & Lane branch no longer limited by the PS packing step \\
+    15--18 (Apr 12 -- May 9) & Integrate the lane pipeline and a custom CNN accelerator, replacing the DPU, into one bitstream & End-to-end latency and power of one bitstream \\
+    19--20 (May 10 -- May 23) & Mount the KV260 and a camera on the vehicle and test lane keeping in closed loop & Real-time closed-loop lane keeping results \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{Control and embedded subsystem}} \\
+    1--4 (Jan 4 -- Jan 31) & Integrate the steering mechanism and the distance sensors, with a safety layer & Controller steers and stops for a nearby obstacle \\
+    5--8 (Feb 1 -- Feb 28) & Receive the perception packet and the lane state, and convert the units and the origin & Valid packets and lane states every frame \\
+    9--12 (Mar 1 -- Mar 28) & Measure the wheelbase, steering limits, and calibration coefficients on the vehicle & Measured values replace the assumed values \\
+    13--16 (Mar 29 -- Apr 25) & Add ESP32 telemetry to a cloud dashboard & Vehicle status visible remotely \\
+\end{longtable}
+
+\section{FPGA Subsystem}
+\label{sec:fpga_conclusion}
+
+\subsection{Key Achievements}
+\label{sec:fpga-achievements}
+
+\begingroup\sloppy
+This work designed, verified, and deployed a lane detection accelerator on the
+Kria KV260. Five SystemVerilog IP cores (grayscale conversion, Sobel gradient,
+non-maximum suppression with Otsu thresholding, hysteresis thresholding, and
+the Hough transform with Top-16 peak selection) stream $1280 \times 720$ frames
+at one pixel per clock, and a Python stage on the Cortex-A53 extracts the ego
+lane from the Hough peaks. The main results of
+Chapter~\ref{ch:implementation} are:
+\begin{itemize}
+    \item \textbf{Correctness:} the board output matched the golden models bit
+    for bit in all $37$ milestone checks and on all $1\,408$ batch frames.
+    \item \textbf{Implementation:} the complete design closed timing at
+    $250$~MHz (WNS $+0.089$~ns) using $8.51\%$ of the LUTs, $52.78\%$ of the
+    Block RAM, and $7.77\%$ of the DSPs of the XCK26.
+    \item \textbf{Speed and energy:} the PL processes one frame in $4.42$~ms
+    ($226.3$~fps, $95.6\%$ of the analytical limit), $33.3\times$ faster than
+    OpenCV on the Cortex-A53. The end-to-end lane branch ($15.74$~ms and
+    $61.5$~mJ per frame) is $4.4\times$ faster and uses $6.6\times$ less SOM
+    energy than the DPU FSNet baseline.
+\end{itemize}
+
+\subsection{Limitations Against Objectives}
+\label{sec:fpga-limits}
+
+Table~\ref{tab:fpga-objectives} compares the Phase 1 results with Objective 2 in Section~\ref{sec:objectives}. The pipeline is complete and verified on the board. However, the custom pre-processing IP, the custom CNN IP, and the single bitstream are still open.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Assessment of Phase 1 objectives for the FPGA subsystem.}
+  \label{tab:fpga-objectives}
+  \small
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.4cm} >{\raggedright\arraybackslash}p{2.6cm}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Target} & \textbf{Result} & \textbf{Status} \\
+    \midrule
+    Lane detection pipeline in the PL & Five stages at one pixel per clock cycle & Five IP cores stream $1280 \times 720$ frames at one pixel per clock, with timing closed at 250~MHz & Met \\
+    Bit-exact verification & Each block matches the software reference bit for bit & All 37 milestone checks and all 1\,408 batch frames matched the golden models & Met \\
+    Latency, energy, and resources & Measured values & PL stage 4.42~ms, lane branch 15.74~ms and 61.5~mJ per frame, 8.51\% LUT, 52.78\% BRAM, 7.77\% DSP & Met \\
+    Custom pre-processing IP & IP in the PL & Pre-processing still runs on the PS & Not yet \\
+    Custom CNN IP and one bitstream & CNN accelerator and pipeline in one bitstream & The DPU is still the baseline, and the two designs run in separate bitstreams & Not yet \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Sensitivity to occlusion and camera viewpoint.} The lane detection
+pipeline performs well when the road ahead is open and both lane boundaries are
+visible, as on the selected highway frames, where all six frames produced a
+two-sided lane with confidence $0.88$--$0.96$. Performance degrades when the
+boundaries are partly hidden or when other strong edges enter the region of
+interest. Vehicles covering the center line or lane markings, traffic signs,
+cast shadows, and the vehicle's own hood all produce straight edges that the
+geometric post-processing cannot reject semantically. On Labeled-408, the
+RTL pipeline reached a strict ego-lane IoU of only $0.299$, and on
+Shadow-1000 its agreement with FSNet fell from a median of $0.468$ in normal
+scenes to $0.139$ in heavy-shadow scenes
+(Section~\ref{sec:fpga-res-quality}). In addition, the voting band
+(rows $380$--$699$) and the skipped angle range ($70^{\circ}$--$110^{\circ}$)
+were tuned for the BDD100K dashcam viewpoint; a camera mounted at a different
+height or angle requires these values to be re-tuned. The straight-line model
+also fits curved lanes only close to the vehicle, and errors grow near the hood
+($y = 700$).
+
+\textbf{Data transfer and packing overhead on the PS.} Each frame is packed by
+Python on the Cortex-A53 into 32-bit words with one padding byte per pixel
+before the DMA transfer. Packing alone took $9.66$~ms of the $15.74$~ms
+end-to-end frame time, whereas the PL pipeline itself needed only $4.82$~ms
+(Section~\ref{sec:fpga-res-perf}). The system is therefore limited by the PS,
+not by the hardware accelerator, and the padding byte increases the DMA
+traffic by one third over packed 24-bit RGB.
+
+\textbf{Evaluation scope.} Power was measured on the whole SOM rail,
+not on the PL alone. The test set was also used during configuration selection (Section~\ref{sec:evaluation_setup}).
+
+\subsection{Phase 2 Plan}
+\label{sec:fpga-future}
+
+The next phase addresses the limitations above and moves the system from
+offline images to a moving platform:
+\begin{itemize}
+    \item \textbf{Faster data path:} let the PL accept 24-bit RGB or camera
+    pixels directly, removing the Python packing step and the padding byte, and
+    move image resizing and normalization for the network into the PL.
+    \item \textbf{Single bitstream:} integrate the lane detection pipeline and
+    a custom CNN accelerator, replacing the DPU baseline, into one bitstream to
+    measure true end-to-end latency and power.
+    \item \textbf{Deployment on a scale vehicle:} mount the KV260 and a camera
+    on the vehicle platform, and evaluate lane keeping in closed loop on a test track in
+    real time.
+\end{itemize}
+\par\endgroup
+
+\section{Control and Embedded Subsystem}
+\label{sec:control_conclusion}
+
+\subsection{Key Achievements}
+\label{sec:control-achievements}
+
+In Phase 1, the control subsystem produced a kinematic model, a speed-dependent steering limit, and a reference path generator. It also verified the first two parts in simulation. First, the exact Ackermann model of Section~\ref{sec:steering-kinematics} was reduced to a Taylor model with calibration coefficients (Section~\ref{sec:steering-compensation}). The coefficients were then fitted against the exact model in a numerical study. This fit reduced the root mean square error of the midpoint speed from 0.401382 to 0.117961 mm/s, and that of the direction angle from $0.119710^\circ$ to $0.048374^\circ$ (Table~\ref{tab:steering-original-6.1}). On a two-second maneuver, the position error fell from 13.483 to 1.786 mm (86.75\%) and the final position error fell from 30.244 to 2.626 mm (91.32\%) (Table~\ref{tab:steering-original-6.2}).
+
+Second, the velocity-dependent steering bound was checked over 501 speeds and 401 steering requests, which gives 200,901 combinations. The angle and command clipping agreed numerically, and the mechanical and modeled acceleration limits held within numerical tolerance (Section~\ref{sec:steering-bound-verification}). Third, the quintic reference path was derived in Section~\ref{sec:steering-quintic}, and its six endpoint conditions were verified analytically.
+
+\subsection{Limitations Against Objectives}
+\label{sec:control-limits}
+
+Table~\ref{tab:control-objectives} compares the Phase 1 results with Objective 3 in Section~\ref{sec:objectives}. The model and the steering limit are verified in simulation, but the other parts are still open.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Assessment of Phase 1 objectives for the control and embedded subsystem.}
+  \label{tab:control-objectives}
+  \small
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.4cm} >{\raggedright\arraybackslash}p{2.6cm}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Target} & \textbf{Result} & \textbf{Status} \\
+    \midrule
+    Ackermann kinematic model & Model of the vehicle, verified in simulation & Exact and Taylor models derived. Fitted coefficients cut the position error from 13.483 to 1.786 mm & Met in simulation \\
+    Speed-based steering limits & Steering limited by speed & Limit checked on 200,901 combinations of speed and steering request & Met in simulation \\
+    Obstacle avoidance trajectory generator & Quintic reference path & Path derived and checked analytically. No simulated maneuver yet & Partly met \\
+    Embedded software connecting all blocks & Software linking perception, control, and actuators & Perception packet and lane state not yet received & Not yet \\
+    Distance-sensor safety layer & Independent stop on a nearby obstacle & No sensor interface yet & Not yet \\
+    Telemetry via ESP32 & Vehicle status sent to the cloud & No ESP32 software yet & Not yet \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The main limitation is that every result comes from simulation. The wheelbase of 0.192 m, the mechanical limits of $\pm 30^\circ$, and the lateral acceleration limit of 2 m/s$^2$ are assumed values. The fitted coefficients are numerical approximation parameters, and they are not measured errors of the real vehicle (Section~\ref{sec:control_implementation}). In addition, the path generator is checked only algebraically, so it does not prove collision clearance along the path (Section~\ref{sec:steering-quintic}).
+
+Furthermore, the vehicle-side parts are not built yet. The steering mechanism, the reception of the perception packet and the lane state, the distance sensors, the ESP32, and the remote monitoring are not yet available. The perception packet also gives obstacle distances in centimeters from the front bumper. Therefore, a conversion to meters at the axle midpoint is still needed before the control layer can use them (Section~\ref{sec:system_data_flow}).
+
+\subsection{Phase 2 Plan}
+\label{sec:control-future}
+
+Phase 2 moves the control subsystem from simulation to the vehicle. The first step is to integrate the steering mechanism and the distance sensors. Next, the control layer will receive the perception packet and the lane state, and it will convert the units and the origin as described in Section~\ref{sec:system_data_flow}. After that, the wheelbase, the steering limits, and the calibration coefficients of Section~\ref{sec:steering-compensation} will be measured on the vehicle to replace the assumed values. Finally, the ESP32 telemetry will be added, and the whole system will be tested in closed loop together with the AI and FPGA branches. Table~\ref{tab:control_phase2} lists these tasks.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Phase 2 tasks of the control and embedded subsystem.}
+  \label{tab:control_phase2}
+  \small
+  \begin{tabular}{@{}c >{\raggedright\arraybackslash}p{6.4cm} >{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}p{2.4cm}@{}}
+    \toprule
+    \textbf{No.} & \textbf{Task} & \textbf{Planned period} & \textbf{Dependency} \\
+    \midrule
+    1 & Integrate the steering mechanism and the distance sensors & Weeks 1-4 (January) & Vehicle platform \\
+    2 & Receive the perception packet and the lane state, and convert the units and the origin & Weeks 5-8 (February) & Task 1 \\
+    3 & Measure the wheelbase, the steering limits, and the calibration coefficients on the vehicle & Weeks 9-12 (March) & Task 1 \\
+    4 & Add ESP32 telemetry & Weeks 13-16 (April) & Task 2 \\
+    5 & Test the whole system in closed loop with the AI and FPGA branches & Weeks 17-22 (May to early June) & Tasks 2, 3, 4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+{\small The planned periods are proposed and may change after discussion with the advisor.}
+
