@@ -1,8 +1,10 @@
 \frontchapter{Graduation Thesis Task Assignment}
 
-\noindent\textbf{VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY}\\
+\begin{center}
+\textbf{VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY}\\
 \textbf{HO CHI MINH CITY UNIVERSITY OF TECHNOLOGY}\\
 \textbf{FACULTY OF COMPUTER SCIENCE AND ENGINEERING}
+\end{center}
 
 \vspace{0.5cm}
 \begin{center}
@@ -12,30 +14,30 @@
 
 \noindent\textbf{1. Students:}
 \begin{itemize}[leftmargin=1.8em, nosep]
-  \item \texttt{[Student 1 Full Name]} -- Student ID: \texttt{[ID 1]} -- Major: \texttt{[Your Major]}
-  \item \texttt{[Student 2 Full Name]} -- Student ID: \texttt{[ID 2]} -- Major: \texttt{[Your Major]}
-  \item \texttt{[Student 3 Full Name]} -- Student ID: \texttt{[ID 3]} -- Major: \texttt{[Your Major]}
+  \item Tran Quoc Thang -- Student ID: 2353125 -- Major: Computer Engineering
+  \item Nguyen Viet Trung -- Student ID: 2353251 -- Major: Computer Engineering
+  \item Nguyen Hieu Trung -- Student ID: 2353244 -- Major: Computer Engineering
 \end{itemize}
 
 \vspace{0.3cm}
 \noindent\textbf{2. Thesis Title:}\\
-\textit{[Insert your full graduation thesis title here.]}
+\textit{Miniature ADAS Autonomous Vehicle on FPGA}
 
 \vspace{0.3cm}
 \noindent\textbf{3. Core Objectives and Scope:}
 \begin{itemize}[leftmargin=1.8em, itemsep=4pt]
-  \item \textbf{Objective 1 -- Problem Analysis \& Architecture:} [Describe the system architecture, target domain, and key engineering constraints.]
-  \item \textbf{Objective 2 -- Core Design \& Methodology:} [Describe algorithms, hardware/software modules, models, or protocols designed.]
-  \item \textbf{Objective 3 -- Implementation:} [Describe the prototype, testbed, or application stack built and automated.]
-  \item \textbf{Objective 4 -- Testing \& Evaluation:} [Describe benchmark metrics, baseline comparisons, and validation criteria.]
+  \item \textbf{Objective 1 -- Problem Analysis \& Architecture:} Analyze the limits of a miniature autonomous vehicle that runs on a Kria KV260 board, and define a system with an AI perception branch, a lane detection branch in the programmable logic, and a control layer. The AI branch uses drivable-area segmentation, so it does not depend on a fixed list of object classes.
+  \item \textbf{Objective 2 -- Core Design \& Methodology:} Design FSNet, a lightweight four-class segmentation network that uses only accelerator-supported operators and INT8 quantization. Design an RTL lane detection pipeline (grayscale, Sobel, non-maximum suppression with Otsu thresholding, hysteresis, and Hough transform), and an Ackermann steering model with a speed-dependent limit and a quintic avoidance path.
+  \item \textbf{Objective 3 -- Implementation:} Train FSNet B2 and deploy it on the Xilinx DPU of the KV260, and implement the RTL pipeline as SystemVerilog IP cores on the programmable logic. Implement the steering model and its limits in a simulation.
+  \item \textbf{Objective 4 -- Testing \& Evaluation:} Evaluate FSNet B2 on 408 BDD100K test images, and compare latency and power on the board. Verify the RTL pipeline bit by bit against golden models and compare it with a CPU and the DPU. Check the steering limit over 200,901 combinations of speed and steering request.
 \end{itemize}
 
 \vspace{0.3cm}
 \noindent\textbf{4. Deliverables and Schedule:}
 \begin{itemize}[leftmargin=1.8em, nosep]
-  \item Hardcopy and softcopy of the Graduation Thesis report in English per HCMUT Faculty guidelines.
+  \item Hardcopy and softcopy of the Graduation Thesis report in English per HCMUT Faculty guidelines. This report covers Phase 1 of the project.
   \item Complete source code repository, experimental datasets/scripts, and reproducible documentation.
-  \item Assignment Issue Date: \texttt{[DD/MM/YYYY]} \hfill Submission Date: \texttt{[DD/MM/YYYY]}
+  \item Assignment Issue Date: 19/12/2026 \hfill Submission Date: 19/12/2026
 \end{itemize}
 
 \vspace{1.2cm}
@@ -48,7 +50,7 @@
 \hfill
 \begin{minipage}[t]{0.48\textwidth}
   \centering
-  Ho Chi Minh City, \texttt{(DD/MM/YYYY)}\\
+  Ho Chi Minh City, 19/12/2026\\
   \textbf{THESIS ADVISOR}\\[2.2cm]
-  \textbf{Ph.D. (Advisor Full Name)}
+  \textbf{Assoc. Prof. Pham Quoc Cuong}
 \end{minipage}
