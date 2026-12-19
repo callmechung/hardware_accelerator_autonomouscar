@@ -1,71 +1,56 @@
+% Autonomous_Vehicle_Thesis.tex
+% English HCMUT graduation thesis review, top-down organization.
+% Compile main.tex with pdfLaTeX two or three times.
+%
+% Chapter 2: System Architecture -- the approved hardware text is promoted
+% to chapter-level sections. Chapter 3: Theoretical Background and System
+% Design -- the approved steering theory and design are retained. Chapter 5:
+% the original numerical experiments are preserved.
+%
+% All text, equations and tables are native editable LaTeX. The original
+% steering illustrations are cropped directly from Steering_report.pdf;
+% the hardware illustrations are included under graphics/hardware/.
+% Original equation tags (1)--(22), intentionally missing (4), are retained.
+% Figure/table captions and references now follow normal chapter-based
+% numbering. Original source figure IDs are retained as stable label keys.
+%
+% Use this file as the chapter body by \input{Autonomous_Vehicle_Thesis}.
+% For a pre-existing modular thesis, define \SteeringDefinitionsOnly{}
+% before inputting the file, then call \HardwareArchitecture in Chapter 2,
+% \SteeringTheory in Section 3.1, \SteeringDesign in Section 3.3,
+% \SteeringEvaluationSetup in Section 5.1, and
+% \SteeringEvaluationResults in Section 5.2. The optional
+% \HardwareReviewNotes and \SteeringReferences are called once at the end.
+% Unwritten sections are marked with source comments; the new, as-yet
+% undocumented design sections have explicit draft-stage notes.
 % ============================================================================
-% Steering_Thesis.tex
-% Editable LaTeX transcription of Steering_report.pdf, reorganized into the
-% approved HCMUT review structure (Chapters 2, 3 and 5).
-%
-% USAGE A -- use this file as the draft of the six thesis chapters:
-%   1. Put Steering_Thesis.tex and the ORIGINAL Steering_report.pdf next to main.tex.
-%   2. In main.tex, after \begin{document}, replace the six chapter \input lines
-%      with \input{Steering_Thesis}.
-%   3. To print the four original references, replace the sample template
-%      bibliography commands with \SteeringReferences (see end of this file).
-%   If hyperref reports duplicate destinations, add \PassOptionsToPackage{hypertexnames=false}{hyperref}
-%   before \documentclass in main.tex.
-%   4. Compile with pdfLaTeX (twice, so the table of contents updates).
-%
-% USAGE B -- integrate into an existing report without duplicating chapters:
-%   In main.tex, after \begin{document} and before the chapter files:
-%       \def\SteeringDefinitionsOnly{}
-%       \input{Steering_Thesis}
-%   In 2.1 Core Concepts and Technologies: \SteeringTheory
-%   In 3.3 Detailed Component Design:      \SteeringDesign
-%   In 5.1 Experimental Setup and Datasets: \SteeringEvaluationSetup
-%   In 5.2 Quantitative Results and Analysis: \SteeringEvaluationResults
-%   At the end (if using original references): \SteeringReferences
-%
-% The HCMUT class already loads graphicx, amsmath, amssymb, tabularx,
-% booktabs and hyperref. No additional packages or shell-escape needed.
-%
-% All prose, display/inline mathematics, parameter tables, captions and
-% references are native LaTeX. ONLY the 14 original illustrations are
-% included as cropped PDF vector artwork; the original PDF must remain
-% available. Change \SteeringSourcePDF if it is stored in graphics/.
-%
-% Original equation tags (1)--(22), intentionally missing (4), source
-% figure/table numbers, and textual source cross-references are preserved.
-% The source's lower-level headings are unnumbered subsubsections in the
-% new thesis hierarchy. References to earlier source chapters/sections in
-% the existing prose still use their source numbers; do not treat them as
-% final thesis cross-references. No new controller or experimental result.
-% ============================================================================
-
 \providecommand{\SteeringSourcePDF}{Steering_report.pdf}
 
 % Graphic arguments: physical PDF page, bottom/top viewport in bp, fraction
-% of line width, original figure number and original editable caption.
+% of line width, original source figure ID and editable caption.
 \newcommand{\SteeringFigure}[6]{%
   \par\medskip
   \noindent\begin{minipage}{\linewidth}
     \centering
     \includegraphics[page=#1,viewport=67.5 #2 528.5 #3,clip,width=#4\linewidth]{\SteeringSourcePDF}\par
     \smallskip
-    {\small\textbf{Figure #5:} #6\par}
-    \phantomsection
-    \addcontentsline{lof}{figure}{\protect\numberline{#5}#6}
+    \refstepcounter{figure}\label{fig:steering-original-#5}
+    {\small\textbf{Figure \thefigure:} #6\par}
+    \addcontentsline{lof}{figure}{\protect\numberline{\thefigure}#6}
   \end{minipage}\par\medskip
 }
 \newcommand{\SteeringTableCaption}[2]{%
   \par\smallskip
-  {\small\textbf{Table #1:} #2\par}
-  \phantomsection
-  \addcontentsline{lot}{table}{\protect\numberline{#1}#2}
+  \refstepcounter{table}\label{tab:steering-original-#1}
+  {\small\textbf{Table \thetable:} #2\par}
+  \addcontentsline{lot}{table}{\protect\numberline{\thetable}#2}
 }
 
 % Original report scope (optional; source cover text, editable):
 \newcommand{\SteeringOriginalScope}{%
   This English report expands the supplied handwritten steering calculations and includes a numerical parameter study. The original notation, derivation sequence and numbered equations are retained. Standard mathematical principles are explained at their point of use; no additional steering controller, physical experimental data or planning method is introduced.
 
-  This revision also includes Section 6.8: velocity-dependent steering angle and command bounding, with two illustrative plots and a numerical verification of the modeled constraints.
+  This revision also includes Section~\ref{sec:steering-bounding}: velocity-dependent steering angle and command bounding, with two illustrative plots and a numerical verification of the modeled constraints.
 
   \textit{Source: User-supplied Freeform board, Steering (IMG\_0078.jpeg). Detailed revision of Steering Control Report -- Handwritten Only.}
 }
@@ -88,7 +73,7 @@ Let \(\omega = d\theta /dt\) represent the angular velocity. The relation used i
 v=\omega R,\qquad \omega=\frac{v}{R}.
 \tag{1}\label{eq:steering-original-1}
 \end{equation}
-For the positive-turn configuration in the sketch, \(v\) is the tangential speed and \(\omega\) is positive. A speed is measured along the tangent to a circle, whereas \(R\) is measured along the radius, perpendicular to the velocity. All radius calculations in the next section initially follow that positive-turn sketch.
+For the positive-turn configuration in the sketch, \(v\) is the tangential speed and \(\omega\) is positive. A speed is measured along the tangent to a circle, whereas \(R\) is measured along the radius, perpendicular to the velocity. All subsequent radius calculations initially follow that positive-turn sketch.
 
 \subsubsection*{Ackermann relationship between radius and steering}
 The equivalent steering angle \(\gamma\) is the angle between the longitudinal body axis and the velocity direction at the front axle midpoint. The geometric premise of Ackermann steering is that the rolling directions of the wheels are consistent with rotation around a common center. The rear wheels are aligned with the body; consequently the line from the turning center to \(O\) is perpendicular to \(OA\).
@@ -142,7 +127,7 @@ The factor under the square root is dimensionless: \(l_{I}\) and \(L\) are both 
 \subsection{Taylor and Maclaurin Series}
 \label{sec:steering-taylor}
 
-The exact relationships obtained in Chapter 5 include tangent, inverse tangent and square-root functions. These nonlinear functions accurately describe the ideal geometry, but the handwritten notes seek a simpler mathematical description around the straight-driving condition \(\gamma=0\). A polynomial approximation is useful here because its coefficients can be related directly to the geometry of the vehicle and to the steering conversion coefficient introduced later.
+The exact relationships derived in Section~\ref{sec:steering-kinematics} include tangent, inverse tangent and square-root functions. These nonlinear functions accurately describe the ideal geometry, but the handwritten notes seek a simpler mathematical description around the straight-driving condition \(\gamma=0\). A polynomial approximation is useful here because its coefficients can be related directly to the geometry of the vehicle and to the steering conversion coefficient introduced later.
 
 \textbf{Mathematical principle: Taylor's theorem.} A sufficiently differentiable function can be represented near a chosen expansion point by a polynomial whose coefficients depend on the derivatives at that point, together with a remainder. Matching the function value and its successive derivatives at the expansion point makes the polynomial locally approximate the original function.
 
@@ -249,7 +234,7 @@ The velocity vector is the time derivative of the position vector. Applying the 
 \dot{x}&=v_I(t)\cos\bigl(\psi(t)+\beta(t)\bigr),\\ \dot{y}&=v_I(t)\sin\bigl(\psi(t)+\beta(t)\bigr).
 \end{aligned}
 \]
-The dot denotes differentiation with respect to time, so \(\dot{x}\) and \(\dot{y}\) have units of m/s. These are not two independently commanded velocities; they are components of the same velocity vector. The remaining problem is to express \(v_{I}\) and \(\beta\) in terms of the available rear-axle velocity and steering angle. This is the purpose of Chapters 4 and 5.
+The dot denotes differentiation with respect to time, so \(\dot{x}\) and \(\dot{y}\) have units of m/s. These are not two independently commanded velocities; they are components of the same velocity vector. The remaining problem is to express \(v_{I}\) and \(\beta\) in terms of the available rear-axle velocity and steering angle. This is the purpose of Sections~\ref{sec:steering-ackermann} and~\ref{sec:steering-kinematics}.
 
 
 
@@ -310,7 +295,7 @@ The yaw angle \(\psi\) describes the orientation of the body. Its time derivativ
 \]
 This form also gives a signed yaw rate when the steering sign distinguishes left and right turns. The yaw rate is proportional to the rear axle velocity for a fixed steering angle. Its value is zero for a stationary vehicle or a zero steering angle under the ideal model.
 
-The three relationships established in this chapter connect the measured or estimated rear axle speed and the steering angle to the midpoint speed, its velocity direction and the change in body orientation. They are the quantities substituted into the position equations in Chapter 6.
+The three relationships established in this section connect the measured or estimated rear axle speed and the steering angle to the midpoint speed, its velocity direction and the change in body orientation. They are the quantities substituted into the position equations in Section~\ref{sec:steering-compensation}.
 
 
 
@@ -377,7 +362,7 @@ Equation (6) shows that, near zero, the midpoint velocity direction changes appr
 \textbf{Scope / transcription note.} The source places Equation (7) before Equation (6), and this order is preserved. The handwritten heading before the direction-angle derivation mentions PT1 behavior, but no first-order lag differential equation or time constant is specified. The derivation here explains the visible geometric approximation only.
 
 \subsubsection*{Substitution into the position equation}
-The longitudinal position equation defined in Chapter 3 is \(\dot{x}=v_I(t)\cos(\psi(t)+\beta(t))\). It requires both the speed of \(I\) and its direction in the stationary frame. The objective of this step is to express those two quantities directly using \(v_{O} , \gamma\) and the vehicle geometry.
+The longitudinal position equation defined in Section~\ref{sec:steering-coordinates} is \(\dot{x}=v_I(t)\cos(\psi(t)+\beta(t))\). It requires both the speed of \(I\) and its direction in the stationary frame. The objective of this step is to express those two quantities directly using \(v_{O} , \gamma\) and the vehicle geometry.
 
 Substituting the second-order speed approximation (7) and the first-order direction-angle approximation (6) gives
 
@@ -462,7 +447,7 @@ The corresponding lateral component follows from the original sine projection. T
 In these equations, the expression outside the trigonometric function represents the modeled speed at the vehicle midpoint. The argument of the trigonometric function represents the modeled velocity direction relative to the stationary coordinate axes. The equality signs in (10) and (11) define the compensated model as written in the notes; they do not imply an exact physical identity for the actual vehicle.
 
 \subsubsection*{Yaw rate compensation}
-The exact yaw-rate relationship obtained in Chapter 5 is
+The exact yaw-rate relationship obtained in Section~\ref{sec:steering-kinematics} is
 
 \[
 \dot{\psi}=\frac{v_O}{L}\tan\gamma.
@@ -513,7 +498,7 @@ For a given rear axle velocity, this expression is linear in the corrected steer
 \label{sec:steering-bounding}
 
 \subsubsection*{Problem concept and lateral acceleration}
-Section 6.5 establishes the conversion from the steering command \(d\) to the equivalent steering angle \(\gamma = k_{s} ( d + p_{8}\)). This relationship does not restrict the requested angle when the vehicle speed changes. The purpose of bounding is to determine the largest admissible steering magnitude at the current rear-axle speed, without modifying the previously derived kinematic equations.
+Section~\ref{sec:steering-compensation} establishes the conversion from the steering command \(d\) to the equivalent steering angle \(\gamma = k_{s} ( d + p_{8}\)). This relationship does not restrict the requested angle when the vehicle speed changes. The purpose of bounding is to determine the largest admissible steering magnitude at the current rear-axle speed, without modifying the previously derived kinematic equations.
 
 \textbf{Mathematical principle: normal acceleration.} For planar motion, the velocity direction changes when a point travels along a curved path. Its normal acceleration has magnitude \(a_{n} = v^{2}/R\), where \(R\) is the instantaneous radius of curvature. This follows from \(a_{n} = v\omega\) and \(v = R\omega\) in circular motion. At point \(O\), the no-lateral-slip assumption makes the velocity parallel to the vehicle body. Using the Ackermann relationship \(R_{O} = L/| \tan \gamma |\) gives the magnitude of the lateral acceleration at \(O\):
 
@@ -588,11 +573,11 @@ The position reference is the midpoint \(I\) between the front and rear axles. T
 \[
 \mathbf{p}_{\mathrm{obs}}=\begin{bmatrix}x_{\mathrm{obs}}\\y_{\mathrm{obs}}\end{bmatrix}=\begin{bmatrix}x_{\mathrm{AI}}\\y_{\mathrm{AI}}\end{bmatrix}.
 \]
-The longitudinal coordinate determines how far ahead of the vehicle the obstacle lies, while the lateral coordinate determines its position relative to the vehicle centerline. These two components are used in the avoidance-target calculations in Sections 7.2 and 7.3. No additional sensor multiplication or camera-to-midpoint offset is applied in this expression.
+The longitudinal coordinate determines how far ahead of the vehicle the obstacle lies, while the lateral coordinate determines its position relative to the vehicle centerline. These two components are used in the avoidance-target calculations in the following clearance and avoidance-target calculations. No additional sensor multiplication or camera-to-midpoint offset is applied in this expression.
 
 \textbf{Interface assumption.} The AI coordinates must already be metric and referenced to \(I\). If the raw AI output is camera-relative or pixel-based, it must be converted upstream before the position vector is used.
 
-The following clearance and avoidance-target calculations use the vehicle-relative coordinates \(x_{\mathrm{obs}} = x_{\mathrm{AI}}\) and \(y_{\mathrm{obs}} = y_{\mathrm{AI}}\) defined in Section 7.1.
+The following clearance and avoidance-target calculations use the vehicle-relative coordinates \(x_{\mathrm{obs}} = x_{\mathrm{AI}}\) and \(y_{\mathrm{obs}} = y_{\mathrm{AI}}\) defined earlier in this section.
 
 \subsubsection*{Lateral safety distance}
 An avoidance path cannot be designed using only the center position of the obstacle, because both the vehicle and obstacle have a nonzero width. The handwritten approach considers the lateral distance needed for the vehicle to pass alongside an obstacle when their longitudinal directions are approximately parallel.
@@ -771,7 +756,7 @@ Under the same assumptions, the reduced Taylor model is
 \[
 v_I^{\mathrm{mod}}=v_O(1+p_2d^2),\quad \beta^{\mathrm{mod}}=p_3d,\quad \dot{\psi}^{\mathrm{mod}}=p_4v_Od.
 \]
-The nominal coefficients follow from the small-angle derivations in this chapter:
+The nominal coefficients follow from the small-angle derivations in Section~\ref{sec:steering-compensation}:
 
 \[
 p_2=\frac{(l_I/L)^2}{2}=0.125,\quad p_3=\frac{l_I}{L}=0.5,\quad p_4=\frac{1}{L}=5.208333\ \mathrm{m}^{-1}.
@@ -800,7 +785,7 @@ The least-squares method selects the value of each coefficient that minimizes it
 \label{sec:steering-identification}
 
 \subsubsection*{Searching for the midpoint-speed and direction coefficients}
-For \(p_{2}\), only the midpoint-speed equation is varied. The horizontal axis in Figure 6.2 represents candidate values of \(p_{2}\); the vertical axis shows the speed RMSE in mm/s. The square marks the nominal Taylor coefficient and the circle marks the fitted minimum. Moving to either side of the minimum increases the error.
+For \(p_{2}\), only the midpoint-speed equation is varied. The horizontal axis in Figure~\ref{fig:steering-original-6.2} represents candidate values of \(p_{2}\); the vertical axis shows the speed RMSE in mm/s. The square marks the nominal Taylor coefficient and the circle marks the fitted minimum. Moving to either side of the minimum increases the error.
 
 \SteeringFigure{16}{496.890}{685.890}{0.86}{6.2}{Midpoint-speed RMSE as a function of the trial coefficient \(p_{2}\).}
 The nominal value 0.125000 gives an RMSE of 0.401382 mm/s. The minimum occurs at \(p_{2}\) = 0.131971, reducing the error to 0.117961 mm/s. The difference arises because a second-order polynomial approximates the exact nonlinear speed relationship over a finite interval rather than only at zero steering.
@@ -857,7 +842,7 @@ x_{j+1}&=x_j+T_sv_{I,j}\cos(\psi_j+\beta_j),\\ y_{j+1}&=y_j+T_sv_{I,j}\sin(\psi_
 The solid line is the exact mathematical reference. The dashed line uses the original Taylor coefficients. The circle and cross show their final positions. Although the curves begin together, the approximation introduces speed, direction and yaw-rate differences that accumulate during motion. The final position discrepancy is 30.24 mm and the position RMSE over the complete maneuver is 13.48 mm.
 
 \subsubsection*{Trajectory verification: after fitting}
-The experiment is repeated with the same input signals, initial position and integration method. Only the values of \(p_{2} , p_{3}\) and \(p_{4}\) are changed to the fitted values in Table 6.1. Figure 6.6 uses exactly the same axis limits and spatial scale as Figure 6.5, so visual improvement is not caused by changing the plot scale.
+The experiment is repeated with the same input signals, initial position and integration method. Only the values of \(p_{2} , p_{3}\) and \(p_{4}\) are changed to the fitted values in Table~\ref{tab:steering-original-6.1}. Figure~\ref{fig:steering-original-6.6} uses exactly the same axis limits and spatial scale as Figure~\ref{fig:steering-original-6.5}, so visual improvement is not caused by changing the plot scale.
 
 \SteeringFigure{19}{391.890}{681.890}{0.68}{6.6}{Exact Ackermann trajectory versus the fitted Taylor trajectory at I.}
 The fitted trajectory lies closer to the reference in this maneuver. For each sample, define the position discrepancy as \(e_j=\sqrt{(x_j-x_j^{\mathrm{exp}})^2+(y_j-y_j^{\mathrm{exp}})^2}\). Position RMSE is \(\sqrt{\sum_j e_j^2/N}\), and final position error is \(e_N\). Yaw-angle RMSE is computed from the integrated orientation differences, rather than the static yaw-rate differences.
@@ -883,7 +868,7 @@ The results demonstrate the benefit of the fitted coefficients for this specific
 \label{sec:steering-bound-verification}
 
 \subsubsection*{Numerical illustration of the steering limit}
-Equation (18) is evaluated for rear-axle speeds from 0 to 5 m/s, using the illustrative wheelbase \(L=0.192\) m from Section 6.7, mechanical limits \(-30^\circ\) and \(+30^\circ\), and \(a_{y,\max}=2\) m/s\(^2\). These are assumed simulation settings, not measured vehicle limits or recommended operating speeds. Calculations use radians; angles are displayed in degrees.
+Equation (18) is evaluated for rear-axle speeds from 0 to 5 m/s, using the illustrative wheelbase \(L=0.192\) m from Section~\ref{sec:steering-reference-model}, mechanical limits \(-30^\circ\) and \(+30^\circ\), and \(a_{y,\max}=2\) m/s\(^2\). These are assumed simulation settings, not measured vehicle limits or recommended operating speeds. Calculations use radians; angles are displayed in degrees.
 
 \SteeringFigure{21}{503.890}{686.890}{0.86}{6.7}{Lower and upper steering-angle bounds versus rear-axle speed.}
 At low speed the mechanical constraint determines the limit. The transition to the acceleration constraint occurs when \(\tan\gamma_{\max}=La_{y,\max}/v_O^2\), giving
@@ -895,7 +880,7 @@ Above this speed, the upper and lower bounds approach zero as the acceleration c
 
 \SteeringFigure{22}{386.890}{561.890}{0.86}{6.8}{Hard saturation at a simulated rear-axle speed of 2 m/s.}
 \subsubsection*{Numerical verification and interpretation}
-Table 6.3 compares the constant requested steering angle (\(\gamma=20^\circ\)) with the output angle \(\gamma _{\mathrm{limited}}\). The last column uses the output angle in Equation (17).
+Table~\ref{tab:steering-original-6.3} compares the constant requested steering angle (\(\gamma=20^\circ\)) with the output angle \(\gamma _{\mathrm{limited}}\). The last column uses the output angle in Equation (17).
 
 \begin{center}
 \small
@@ -919,7 +904,491 @@ The simulation checks 501 speeds and 401 steering requests (200,901 combinations
 }
 
 % ============================================================================
-% Optional full review body: the six original chapter and section titles.
+% Hardware Architecture -- English translation of Hardware_Architecture_Review.pdf.
+% Native LaTeX prose, equations and tables. Figures are in graphics/hardware/.
+% The nine hardware topics are now Sections 2.1--2.9. Use \HardwareArchitecture directly in Chapter 2.
+% ============================================================================
+\providecommand{\HardwareGraphicsPath}{graphics/hardware/}
+\newcommand{\HardwareFigure}[4]{%
+  \begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=#1\linewidth]{\HardwareGraphicsPath#2}
+    \caption{#3}
+    \label{#4}
+  \end{figure}%
+}
+
+\newcommand{\HardwareArchitecture}{%
+
+\section{System Overview}
+\label{sec:hardware-overview}
+
+The system is developed on the MJX 14303 radio-controlled (RC) vehicle platform at a scale of 1:14. It integrates sensors, an embedded processing platform, and actuators to form a model-scale autonomous vehicle capable of perceiving its environment, detecting obstacles, and controlling its direction of travel.
+
+\HardwareFigure{0.87}{vehicle_isometric.png}{Overall MJX 14303 vehicle design and placement of the Kria KV260 processing platform, rendered from the project's CAD model (isometric view).}{fig:hardware-vehicle}
+
+The vehicle uses a camera and peripheral sensors to collect information about its surroundings and its motion state. The acquired data are transmitted to the central processing system for analysis, obstacle identification, and calculation of an appropriate direction of travel.
+
+The AMD Kria KV260 is used as the central processing platform for data-processing algorithms and hardware acceleration. A peripheral microcontroller is responsible for acquiring sensor data, communicating with the central processing platform, and executing control commands through the actuation system.
+
+The hardware architecture is divided into five main functional blocks:
+
+\begin{itemize}
+    \item \textbf{Perception System:} Collects information about the surrounding environment.
+    \item \textbf{Vehicle State Estimation System:} Acquires information about the vehicle's motion state.
+    \item \textbf{Central Processing System:} Processes data and performs control calculations.
+    \item \textbf{Actuation System:} Executes steering and propulsion control commands.
+    \item \textbf{Power Supply System:} Supplies electrical energy to the hardware components.
+\end{itemize}
+
+Dividing the system into independent functional blocks simplifies development, testing, integration, and future expansion.
+
+\section{Overall System Architecture}
+\label{sec:hardware-overall}
+\label{sec:hardware-architecture}
+
+The hardware architecture follows a hierarchical processing model in which the central processing platform and the peripheral microcontroller perform distinct tasks:
+
+\begin{itemize}
+    \item The Kria KV260 is responsible for high-level processing and computational tasks.
+    \item The microcontroller interfaces with sensors and controls the actuators.
+\end{itemize}
+
+\HardwareFigure{1.0}{overall_architecture.pdf}{Proposed functional hardware architecture based on the design documents.}{fig:hardware-architecture}
+
+Data exchange takes place along two main paths.
+
+\textbf{Data Acquisition Path.} The camera supplies image data to the central processing platform. Peripheral sensors supply distance, angular-position, and motion-state data to the microcontroller. The microcontroller aggregates these data into an input data packet and transmits it to the Kria KV260.
+
+\textbf{Control Command Path.} After processing the input data and calculating the direction of travel, the Kria KV260 sends control commands to the microcontroller. The microcontroller converts the received commands into appropriate signals for the steering servo and the propulsion system.
+
+This organization separates computationally intensive processing tasks from low-level peripheral-control tasks.
+
+\section{Vehicle Platform and Mechanical Design}
+\label{sec:hardware-mechanical}
+
+The system uses the MJX 14303 chassis as the mechanical platform for the development of the autonomous vehicle model. This four-wheel RC platform incorporates a drivetrain, front and rear suspension, and a front-wheel steering mechanism.
+
+\subsection{Vehicle Chassis}
+
+The principal chassis components represented in the CAD model are:
+
+\begin{itemize}
+    \item Main vehicle chassis;
+    \item Front and rear suspension systems;
+    \item Drivetrain;
+    \item Front and rear differentials;
+    \item Front-wheel steering mechanism;
+    \item Brushless motor;
+    \item Steering servo;
+    \item Electronic Speed Controller (ESC);
+    \item Battery tray.
+\end{itemize}
+
+Existing mechanical mechanisms are retained to reduce design complexity and provide a physical platform for the autonomous vehicle control algorithms.
+
+\subsection{Hardware Placement}
+
+Based on the actual geometric positions of the parts in the STEP file, the hardware devices are arranged as shown in Figure~\ref{fig:hardware-placement} and Table~\ref{tab:hardware-placement}.
+
+\begin{figure}[!htbp]
+    \centering
+    \begin{minipage}[b]{0.29\linewidth}
+        \centering
+        \includegraphics[height=5.3cm,width=\linewidth,keepaspectratio]{\HardwareGraphicsPath vehicle_top.png}\par
+        \small Top view
+    \end{minipage}
+    \hfill
+    \begin{minipage}[b]{0.65\linewidth}
+        \centering
+        \includegraphics[height=5.3cm,width=\linewidth,keepaspectratio]{\HardwareGraphicsPath vehicle_side.png}\par
+        \small Side view
+    \end{minipage}
+    \caption{Top and side views of the hardware arrangement, rendered from the project's CAD model.}
+    \label{fig:hardware-placement}
+\end{figure}
+
+\begin{table}[!htbp]
+    \centering
+    \caption{Hardware placement according to the CAD model.}
+    \label{tab:hardware-placement}
+    \small
+    \begin{tabularx}{\linewidth}{@{}p{0.34\linewidth}X@{}}
+        \toprule
+        \textbf{Device} & \textbf{Placement in the CAD model} \\
+        \midrule
+        Logitech C270 & At the front of the vehicle, above the ultrasonic sensor array \\
+        Three HC-SR04 sensors & At the front: left, center, and right \\
+        Two HC-SR04 sensors & On the two sides of the chassis, facing outward \\
+        Kria KV260 & Upper level, near the center of the vehicle, with a cooling system \\
+        YOLO UNO (in the CAD model) & Lower level beneath the KV260 board \\
+        Steering servo & Near the front steering mechanism \\
+        Brushless motor & Rear half of the chassis \\
+        Battery & Central region of the chassis \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+The multi-level hardware arrangement makes efficient use of the limited space on the RC chassis. Sensors are installed at locations appropriate to their respective observation areas, while the processing system is concentrated near the center of the vehicle to facilitate connection and integration.
+
+\section{Perception and Sensor System}
+\label{sec:hardware-sensors}
+
+The system combines multiple types of sensors to acquire complementary information about the surrounding environment and the vehicle state. Table~\ref{tab:hardware-sensors} lists the sensors contained in the component list.
+
+\begin{table}[!htbp]
+    \centering
+    \caption{Sensor list based on the project component spreadsheet.}
+    \label{tab:hardware-sensors}
+    \small
+    \begin{tabularx}{\linewidth}{@{}p{0.30\linewidth}cX@{}}
+        \toprule
+        \textbf{Device} & \textbf{Quantity} & \textbf{Function} \\
+        \midrule
+        HC-SR04 Ultrasonic Sensor & 5 & Measures distances to obstacles in front of and on both sides of the vehicle. \\
+        Logitech HD C270 & 1 & Acquires image data for environmental perception. \\
+        TOF400C & 1 & Provides an additional distance measurement. \\
+        MPU6050 GY-521 & 1 & Measures the vehicle's acceleration and angular velocity. \\
+        AS5600 & 1 & Measures the angular position of the mechanism being monitored. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{Vision System}
+
+The Logitech HD C270 camera is used to acquire images of the environment in front of the vehicle. The camera is mounted on a support at the front of the vehicle to provide an observation area aligned with its direction of travel.
+
+The image data are supplied to the Kria KV260 platform for image processing and environmental-perception algorithms. The main functions of the camera are to:
+
+\begin{itemize}
+    \item Observe the environment in front of the vehicle;
+    \item Provide input images for computer-vision algorithms;
+    \item Support obstacle recognition;
+    \item Supply data for hardware-accelerated image-processing tasks.
+\end{itemize}
+
+\subsection{Obstacle Detection System}
+
+The system uses five HC-SR04 ultrasonic sensors to measure distances to obstacles around the vehicle. Their proposed arrangement and symbolic observation regions are illustrated in Figure~\ref{fig:hardware-ultrasonic}.
+
+\HardwareFigure{0.90}{ultrasonic_arrangement.pdf}{Arrangement of five ultrasonic sensors. The observation regions are symbolic and do not represent measured sensor beam angles.}{fig:hardware-ultrasonic}
+
+\begin{table}[!htbp]
+    \centering
+    \caption{Designation and purpose of each ultrasonic sensor.}
+    \label{tab:hardware-ultrasonic}
+    \small
+    \begin{tabularx}{\linewidth}{@{}lp{0.24\linewidth}X@{}}
+        \toprule
+        \textbf{Symbol} & \textbf{Position} & \textbf{Purpose} \\
+        \midrule
+        FL & Front Left & Detects obstacles in the front-left area. \\
+        FC & Front Center & Detects obstacles directly in front of the vehicle. \\
+        FR & Front Right & Detects obstacles in the front-right area. \\
+        L & Left Side & Measures the distance on the left side. \\
+        R & Right Side & Measures the distance on the right side. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+The operating principle of an ultrasonic sensor is based on the propagation and reflection time of an acoustic wave. The distance to an obstacle is calculated as
+\[
+    d = \frac{v_{\mathrm{sound}}\Delta t}{2},
+\]
+where:
+\begin{itemize}
+    \item $d$ is the distance to the obstacle;
+    \item $v_{\mathrm{sound}}$ is the speed of sound;
+    \item $\Delta t$ is the elapsed time between transmission and reception of the reflected signal.
+\end{itemize}
+
+The distance measurements can be aggregated into the vector
+\[
+    \mathbf{D} =
+    \begin{bmatrix}
+      d_{\mathrm{FL}} & d_{\mathrm{FC}} & d_{\mathrm{FR}} &
+      d_{\mathrm{L}} & d_{\mathrm{R}}
+    \end{bmatrix}^{T}.
+\]
+This vector supplies input information for the obstacle-detection and avoidance algorithm.
+
+In addition to the ultrasonic sensors, the TOF400C is included in the component list to provide supplementary distance data based on the time-of-flight principle. Its mounting position and the method of combining its measurements must be determined in the final design.
+
+\subsection{Vehicle State Estimation}
+
+The MPU6050 provides three-axis acceleration and angular-velocity measurements. Its sensor data can be expressed as
+\[
+\begin{aligned}
+  \mathbf{a} &= \begin{bmatrix} a_x & a_y & a_z \end{bmatrix}^{T}, \\
+  \boldsymbol{\omega} &= \begin{bmatrix} \omega_x & \omega_y & \omega_z \end{bmatrix}^{T}.
+\end{aligned}
+\]
+These data support the assessment of the vehicle's motion state and changes in its direction.
+
+The AS5600 rotary-angle sensor is used to measure the angular position of a rotating shaft. If it is integrated into the steering mechanism and appropriately calibrated, it can provide actual steering-angle feedback for a closed-loop control system.
+
+\section{Processing and Control System}
+\label{sec:hardware-processing}
+
+The processing and control system is a central part of the hardware architecture because it reflects the hardware-acceleration objective of the project.
+
+\subsection{AMD Kria KV260}
+\label{sec:hardware-kv260}
+
+The Kria KV260 is used as the central processing platform of the autonomous vehicle. It combines software-based processing with specialized hardware computation.
+
+The processing architecture is organized around two main components, as illustrated in Figure~\ref{fig:hardware-pspl}.
+
+\HardwareFigure{1.0}{ps_pl_architecture.pdf}{The two principal processing components: Processing System (PS) and Programmable Logic (PL).}{fig:hardware-pspl}
+
+\textbf{Processing System (PS).}\par\nopagebreak[4]
+\begin{itemize}
+    \item Manages system operation.
+    \item Receives and organizes data.
+    \item Communicates with peripherals.
+    \item Coordinates computational tasks.
+\end{itemize}
+
+\noindent\begin{minipage}{\linewidth}
+\textbf{Programmable Logic (PL).}
+\begin{itemize}
+    \item Implements hardware accelerators.
+    \item Executes suitable computations in parallel.
+    \item Supports the processing of computationally intensive algorithms.
+\end{itemize}
+\end{minipage}\par
+
+Combining the Processing System and Programmable Logic allows the project to target a more efficient processing architecture than one in which all algorithms are implemented solely in software.
+
+For the autonomous vehicle system, the high-level tasks include:
+
+\begin{itemize}
+    \item Receiving image data and sensor data;
+    \item Processing environmental information;
+    \item Identifying obstacles;
+    \item Calculating the direction of travel;
+    \item Calculating steering control commands;
+    \item Sending the calculated control results to the peripheral microcontroller.
+\end{itemize}
+
+The logic architecture, hardware-accelerator modules, and allocation of algorithms between the PS and PL are intended to be addressed in the dedicated hardware-accelerator design work rather than in excessive detail in this hardware introduction.
+
+\subsection{Peripheral Microcontroller}
+
+The peripheral microcontroller acts as an intermediary between the sensors, actuators, and the Kria KV260 central processing platform. Its principal tasks include:
+
+\begin{itemize}
+    \item Acquiring data from the five HC-SR04 sensors;
+    \item Reading data from the MPU6050, TOF400C, and AS5600;
+    \item Preprocessing and aggregating sensor data;
+    \item Packaging the data for transmission to the Kria KV260;
+    \item Receiving control commands from the Kria KV260;
+    \item Controlling the actuation system.
+\end{itemize}
+
+\HardwareFigure{0.96}{mcu_communication.pdf}{Communication flow among the sensors, peripheral microcontroller, Kria KV260, and actuators.}{fig:hardware-mcu}
+
+Using a dedicated microcontroller for peripheral tasks allows the Kria KV260 processing platform to concentrate its resources on high-level computation.
+
+\section{Vehicle Actuation System}
+\label{sec:hardware-actuation}
+
+The actuation system converts control commands into physical vehicle motion, including directional and speed control.
+
+\subsection{Steering System}
+
+The steering system uses a servo motor in conjunction with the steering linkage to change the steering angles of the two front wheels.
+
+The steering-control process comprises the following steps:
+\begin{enumerate}
+    \item The Kria KV260 calculates the desired steering angle.
+    \item The desired steering angle is transmitted to the microcontroller.
+    \item The microcontroller generates the corresponding control signal for the servo.
+    \item The servo actuates the steering mechanism.
+    \item The front wheels change their direction.
+\end{enumerate}
+
+If the AS5600 is integrated into the steering mechanism to measure its angle, the difference between the desired and actual steering angles can be used as a feedback signal:
+\[
+    e_{\delta}(t) = \delta_{\mathrm{desired}}(t) - \delta_{\mathrm{actual}}(t).
+\]
+The vehicle kinematic models, the steering-angle calculation method, and steering algorithms are presented in the detailed component design section that follows this hardware architecture.
+
+\subsection{Propulsion System}
+
+The propulsion system employs a brushless motor together with an Electronic Speed Controller (ESC). The ESC receives control signals and regulates the supply of energy to the motor. The motor's rotational motion is transferred to the wheels through the mechanical drivetrain.
+
+\HardwareFigure{0.98}{propulsion_flow.pdf}{Propulsion-control flow from the microcontroller to the ESC and brushless motor.}{fig:hardware-propulsion}
+
+Speed control through the microcontroller may be integrated with the obstacle-detection system, allowing the vehicle to adjust its speed according to driving conditions if that functionality falls within the implementation scope of the project.
+
+\section{Hardware Communication Interfaces}
+\label{sec:hardware-interfaces}
+
+Hardware components are connected using interfaces appropriate to the characteristics of their data and their respective functions. Table~\ref{tab:hardware-interfaces} lists the proposed interfaces.
+
+\begin{table}[!htbp]
+    \centering
+    \caption{Proposed communication interfaces between hardware components.}
+    \label{tab:hardware-interfaces}
+    \small
+    \begin{tabularx}{\linewidth}{@{}p{0.20\linewidth}p{0.19\linewidth}p{0.29\linewidth}X@{}}
+        \toprule
+        \textbf{Source} & \textbf{Destination} & \textbf{Proposed interface} & \textbf{Data} \\
+        \midrule
+        Logitech C270 & Kria KV260 & USB & Image frames \\
+        HC-SR04 & MCU & GPIO / Trigger / Echo & Distance \\
+        MPU6050 & MCU & I$^{2}$C & Acceleration, angular velocity \\
+        TOF400C & MCU & I$^{2}$C & Distance \\
+        AS5600 & MCU & I$^{2}$C & Angular position \\
+        MCU & Kria KV260 & UART or suitable serial interface & Sensor data \\
+        Kria KV260 & MCU & Same bidirectional communication channel & Control commands \\
+        MCU & Steering servo & Compatible PWM & Steering command \\
+        MCU & ESC & Compatible control signal & Speed command \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+At the microcontroller, sensor data may be packaged into a common structure before being transmitted to the Kria KV260, rather than connecting each individual sensor directly to the central processing platform.
+
+An example logical representation of the data is
+\[
+\mathbf{S}(t)=
+\begin{bmatrix}
+ d_{\mathrm{FL}} & d_{\mathrm{FC}} & d_{\mathrm{FR}} &
+ d_{\mathrm{L}} & d_{\mathrm{R}} & d_{\mathrm{ToF}} &
+ \mathbf{a}^{T} & \boldsymbol{\omega}^{T} & \theta
+\end{bmatrix}^{T},
+\]
+where $\theta$ denotes the angular value measured by the AS5600.
+
+This is a proposed logical data representation, not the system's final binary packet format.
+
+\clearpage
+\section{Power Supply and Distribution}
+\label{sec:hardware-power}
+
+The power supply system provides electrical energy to the processing, sensing, and actuation blocks.
+
+As each component has distinct voltage and current requirements, appropriate power distribution and voltage conversion must be provided.
+
+\HardwareFigure{0.98}{power_distribution.pdf}{Functional-level power supply and distribution architecture.}{fig:hardware-power}
+
+The design requirements that must be considered include:
+
+\begin{itemize}
+    \item Meeting each device's voltage and current requirements;
+    \item Maintaining a stable power supply for the processing system;
+    \item Limiting the impact of motor-generated interference on electronic circuits;
+    \item Ensuring signal-voltage-level compatibility;
+    \item Arranging power connections to facilitate inspection and maintenance.
+\end{itemize}
+
+The CAD model includes a placeholder position for Echo signal level conversion and 5~V power distribution. However, the available design documents do not provide a complete power schematic; consequently, the actual power supply configuration cannot yet be determined precisely.
+
+\clearpage
+\section{Hardware Integration and Operation}
+\label{sec:hardware-operation}
+
+After integrating the hardware components, the proposed autonomous vehicle system operates according to the following cycle.
+
+\HardwareFigure{1.0}{operation_cycle.pdf}{Continuous operating cycle of the autonomous vehicle system.}{fig:hardware-operation}
+
+\begin{enumerate}
+    \item \textbf{Environmental Perception:} The camera and sensors acquire environmental information.
+    \item \textbf{Data Acquisition:} The microcontroller reads, aggregates, and transmits sensor data.
+    \item \textbf{Central Processing:} The Kria KV260 processes the input data.
+    \item \textbf{Decision and Control:} The direction of travel and control commands are calculated.
+    \item \textbf{Actuation:} The microcontroller executes the commands through the actuation system.
+    \item \textbf{Feedback:} Updated state data are collected and the cycle continues.
+\end{enumerate}
+
+This cycle is repeated during operation, allowing the system to continuously update environmental information, calculate the direction of travel, and control the vehicle. The hierarchical architecture combining the Kria KV260 with the peripheral microcontroller facilitates the implementation of high-level computational algorithms while preserving the independence of low-level communication and hardware-control tasks.
+
+% Flush hardware floats before the theory and design chapter.
+\clearpage
+}
+
+% ============================================================================
+% Optional review notes, translated from the non-chapter review material.
+% This block is included in the review PDF but can be omitted from the final
+% thesis by removing the call to \HardwareReviewNotes in main.tex.
+% ============================================================================
+\newcommand{\HardwareReviewNotes}{%
+\clearpage
+\chapter*{Hardware Architecture Review Notes}
+\phantomsection
+\addcontentsline{toc}{chapter}{Hardware Architecture Review Notes}
+\begingroup\small\setstretch{1.08}\setlength{\parskip}{4pt plus 1pt minus 1pt}
+
+\noindent\textit{Draft verification material; not an additional technical chapter.}
+
+\section*{Design basis and chapter organization}
+The hardware architecture is based on two project design documents:
+\begin{itemize}
+    \item \nolinkurl{MJX14303_KV260_YOLOUNO_SENSORS_}\\ \nolinkurl{Shapr3D_COMPLETE.step}: the three-dimensional mechanical design and hardware placement model.
+    \item \nolinkurl{project_eletricity_table(1).xlsx}: the system component list.
+\end{itemize}
+
+The Hardware Architecture chapter was proposed as part of an engineering thesis on a model-scale autonomous vehicle capable of obstacle detection, obstacle avoidance, steering control, and hardware acceleration. It should address three principal questions: how the vehicle hardware is designed and arranged, what functions the hardware components perform, and how data are acquired, processed, and converted into vehicle-control signals.
+
+The CAD model uses a 1:14 MJX 14303 chassis and a YOLO UNO board, whereas the earlier architecture description refers to STM32. Some sensors in the CAD model and component list also differ. The generic term \emph{peripheral microcontroller} is therefore retained pending confirmation. The nine hardware topics are now Sections 2.1--2.9 of Chapter 2, System Architecture. The steering theory is presented in Section 3.1, the steering algorithm design in Section 3.3, and the numerical evaluation in Chapter 5. This top-down organization introduces the physical vehicle and hardware before the mathematical models and algorithm design. The automatic table of contents replaces the provisional outline.
+
+\section*{Recommended figures for the final report}
+The following figure plan is translated from the original review. Its original provisional figure numbers are retained here solely for traceability; actual report figures are numbered by chapter.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}p{0.16\linewidth}p{0.36\linewidth}X@{}}
+\toprule
+\textbf{Original plan} & \textbf{Content} & \textbf{Source} \\
+\midrule
+Figure 3.1 & Overall 3D vehicle design & STEP file, isometric view \\
+Figure 3.2 & Overall hardware architecture & System block diagram \\
+Figure 3.3 & Hardware placement -- top view & STEP file, top view \\
+Figure 3.4 & Hardware placement -- side view & STEP file, side view \\
+Figure 3.5 & Ultrasonic sensor arrangement & STEP file with annotations \\
+Figure 3.6 & Kria KV260 processing architecture & PS--PL diagram \\
+Figure 3.7 & Steering mechanism & CAD model of the steering mechanism \\
+Figure 3.8 & Power distribution architecture & Power supply diagram \\
+Figure 3.9 & Overall system operation & Operation flow diagram \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Images exported directly from the project's CAD model should be prioritized over generic autonomous vehicle images found online, as the CAD model accurately represents the team's design work.
+
+\section*{Information requiring confirmation}
+Comparison of the two design documents and the earlier project description identifies the following items.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}p{0.25\linewidth}p{0.30\linewidth}X@{}}
+\toprule
+\textbf{Component} & \textbf{CAD model} & \textbf{Component list or earlier description} \\
+\midrule
+Vehicle scale & 1:14 & Component list: 1:14; earlier description: 1:10 \\
+Microcontroller & YOLO UNO, ESP32-S3 model & Earlier description: STM32 \\
+HC-SR04 & Five sensors & Five sensors \\
+Camera C270 & Present & Present \\
+MPU6050 & Mounting position not identified & Present \\
+TOF400C & Mounting position not identified & Present \\
+AS5600 & Mounting position not identified & Present \\
+HLK-LD2450 radar & Present & Not listed \\
+IR line sensor & Present & Not listed \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The hardware description prioritizes the sensor list in the spreadsheet and the component placement in the CAD model, and uses the generic term \emph{Peripheral Microcontroller} to avoid confusing the STM32 and YOLO UNO. The communication interfaces, data packet structure, and power supply architecture are proposals, not claims that these features have already been implemented.
+
+\textbf{Key design emphasis.} The hierarchical processing architecture between the Kria KV260 and the peripheral microcontroller is the link between the Hardware Architecture, Hardware Accelerator Design, and Steering Algorithm Design sections. It helps unite the report as a coherent system rather than a collection of separate designs.
+\par\endgroup
+\clearpage
+}
+
+% ============================================================================
+% Full review body: approved six-chapter top-down organization.
 % Empty sections contain comments only; fill them with your own project data.
 % ============================================================================
 \newcommand{\SteeringThesisBody}{%
@@ -933,19 +1402,41 @@ The simulation checks 501 speeds and 401 steering requests (200,901 combinations
 \section{Contributions of the Thesis}
 \section{Thesis Organization}
 
-\chapter{Theoretical Background and Related Work}
-\label{ch:theoretical_background}
-\section{Core Concepts and Technologies}
-\SteeringTheory
-\section{Review of Related Work}
-% TODO: Independent literature review is outside the source report.
+\chapter{System Architecture}
+\label{ch:system_architecture}
+\HardwareArchitecture
 
-\chapter{System Analysis and Design}
+\chapter{Theoretical Background and System Design}
+\label{ch:theoretical_background}
 \label{ch:system_design}
-\section{Functional and Non-Functional Requirements}
-\section{Overall System Architecture}
-\section{Detailed Component Design}
+
+\section{Theoretical Background}
+\SteeringTheory
+\subsection{Hardware Acceleration Fundamentals}
+\label{sec:acceleration-fundamentals}
+The central processing platform and its PS--PL organization are introduced in Section~\ref{sec:hardware-kv260}. Detailed hardware-acceleration theory will be developed alongside the accelerator design in Section~\ref{sec:accelerator-design}.
+
+\section{Obstacle Detection Design}
+\label{sec:obstacle-detection-design}
+The perception hardware is described in Section~\ref{sec:hardware-sensors}. The detailed detection algorithm is to be documented separately. Its obstacle-coordinate output is the input to the avoidance-target calculation in Section~\ref{sec:steering-obstacle}.
+% TODO: Add the actual detection algorithm, model, input/output specification
+% and validation once the corresponding design material is available.
+
+\section{Steering Algorithm Design}
+\label{sec:steering-design}
 \SteeringDesign
+
+\section{Hardware Accelerator Design}
+\label{sec:accelerator-design}
+\noindent\textit{Draft note: The following subsections are reserved for the detailed accelerator design. The available hardware and steering documents do not establish the accelerator implementation or its measured performance.}
+\subsection{Computational Requirements}
+% TODO: Confirm workloads, data types, throughput and latency targets.
+\subsection{Hardware--Software Partitioning}
+% TODO: Document the actual task allocation between PS and PL.
+\subsection{Accelerator Architecture}
+% TODO: Add the implemented RTL/HLS block architecture.
+\subsection{Data Flow and Processing Modules}
+% TODO: Add verified interfaces, processing modules and data flow.
 
 \chapter{System Implementation}
 \label{ch:implementation}
@@ -983,22 +1474,22 @@ The simulation checks 501 speeds and 401 steering requests (200,901 combinations
 \bibitem{steering-scheffe2020}
 P. Scheffe, J. Maczijewski, M. Kloock, A. Kampmann, A. Derks, S. Kowalewski, and B. Alrifaee, ``Networked and Autonomous Model-scale Vehicles for Experiments in Research and Education,'' 2020. arXiv:2004.08364.\par
 \url{https://arxiv.org/abs/2004.08364}\par
-{\small\textit{Relevance}: Sections 5.1--5.3; Ackermann vehicle modeling, small-angle approximation, discretization and parameter identification (Chapters 4--6).}
+{\small\textit{Relevance}: Sections 5.1--5.3 of the cited work; Ackermann vehicle modeling, small-angle approximation, discretization and parameter identification (Sections~\ref{sec:steering-ackermann}, \ref{sec:steering-kinematics}, \ref{sec:steering-compensation}, and Chapter~\ref{ch:experiments_evaluation} of this thesis).}
 
 \bibitem{steering-voros2023}
 I. V\H{o}r\H{o}s, G. Orosz, and D. Tak\'acs, ``On the global dynamics of path-following control of automated passenger vehicles,'' Nonlinear Dynamics, vol. 111, pp. 8235--8252, 2023.\par
 \url{https://doi.org/10.1007/s11071-023-08284-2}\par
-{\small\textit{Relevance}: Section 3.3, Eqs. (28), (30)--(32); hard saturation and the speed-dependent steering-angle limit (Section 6.8).}
+{\small\textit{Relevance}: Section 3.3, Eqs. (28), (30)--(32) of the cited work; hard saturation and the speed-dependent steering-angle limit (Section~\ref{sec:steering-bounding} of this thesis).}
 
 \bibitem{steering-polack2018}
 P. Polack, F. Altch\'e, B. d'Andr\'ea-Novel, and A. de La Fortelle, ``Guaranteeing Consistency in a Motion Planning and Control Architecture Using a Kinematic Bicycle Model,'' 2018. arXiv:1804.08290.\par
 \url{https://arxiv.org/abs/1804.08290}\par
-{\small\textit{Relevance}: kinematic-model feasibility and lateral-acceleration constraints in motion planning (Section 6.8).}
+{\small\textit{Relevance}: kinematic-model feasibility and lateral-acceleration constraints in motion planning (Section~\ref{sec:steering-bounding}).}
 
 \bibitem{steering-werling2010}
 M. Werling, J. Ziegler, S. Kammel, and S. Thrun, ``Optimal trajectory generation for dynamic street scenarios in a Fren\'et Frame,'' in Proc. IEEE International Conference on Robotics and Automation (ICRA), 2010, pp. 987--993.\par
 \url{https://publikationen.bibliothek.kit.edu/en/1000022393}\par
-{\small\textit{Relevance}: polynomial trajectory generation for driving maneuvers (Chapter 8). The report derives its own spatial quintic from the stated endpoint conditions.}
+{\small\textit{Relevance}: polynomial trajectory generation for driving maneuvers (Section~\ref{sec:steering-quintic}). The report derives its own spatial quintic from the stated endpoint conditions.}
 \end{thebibliography}
 }
 % Default mode prints the six-chapter review. To use the modular commands,
