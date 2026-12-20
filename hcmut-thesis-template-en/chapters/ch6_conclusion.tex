@@ -1,7 +1,7 @@
 \chapter{Conclusion and Future Work}
 \label{ch:conclusion}
 
-This chapter summarizes the Phase 1 results, compares them against the objectives defined in Chapters 1 and 3, and outlines the plan for Phase 2. Section~\ref{sec:ai_conclusion} covers the AI subsystem, while Sections 5.2 and 5.3 cover the FPGA subsystem and the control and embedded subsystem, respectively.
+This chapter summarizes the Phase 1 results, compares them against the objectives defined in Chapters 1 and 3, and outlines the plan for Phase 2. Section~\ref{sec:ai_conclusion} covers the AI subsystem, while Sections~\ref{sec:fpga_conclusion} and~\ref{sec:control_conclusion} cover the FPGA subsystem and the control and embedded subsystem, respectively. Section~\ref{sec:phase2_plan} gives the shared Phase 2 plan.
 
 \section{AI and Computer Vision Subsystem}
 \label{sec:ai_conclusion}
@@ -31,54 +31,20 @@ The AI subsystem met its targets for segmentation accuracy, parameter count, and
     \toprule
     \textbf{Objective} & \textbf{Upgrade Plan} \\
     \midrule
-    30 FPS on KV260 & Multi-threaded C++, pipelined stages, and PL pre-processing (Weeks 3--10)  \\
-    Run on custom CNN IP & Verify layer-by-layer against the reference model and run the full network (Weeks 15--18)  \\
-    Live camera stream & Capture continuous frames from a webcam (Weeks 3--6)  \\
-    Send outputs to the controller & Calibrate the camera and transmit packets over UART (Weeks 7--10)  \\
-    Evaluate on vehicle images & Collect images from the vehicle camera, split an independent test set, and fine-tune (Weeks 11--14)  \\
+    30 FPS on KV260 & Multi-threaded C++, pipelined stages, and PL pre-processing (Weeks 3--6)  \\
+    Run on custom CNN IP & Verify layer-by-layer against the reference model and run the full network (Weeks 7--12)  \\
+    Live camera stream & Capture continuous frames from a webcam (Weeks 5--6)  \\
+    Send outputs to the controller & Calibrate the camera and transmit packets over UART (Weeks 5--8)  \\
+    Evaluate on vehicle images & Collect images from the vehicle camera, split an independent test set, and fine-tune (Weeks 9--12)  \\
     Test-free INT8 results & Rebuild the calibration set and re-evaluate (Weeks 1--2)  \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\subsection{Phase 2 Plan}
-\label{sec:phase2_plan}
+\subsection{Phase 2 Direction}
+\label{sec:ai-future}
 
-Phase 2 runs from January to early June 2027, as detailed in Table~\ref{tab:tab5_2}. The plan prioritizes on-board speed first, followed by controller outputs and vehicle-domain data, and finishes with the custom CNN IP and closed-loop driving. Tasks in Weeks 7--10 and Weeks 15--18 depend on the FPGA subsystem IPs. If an IP is not ready in time, the DPU remains the baseline so that other tasks are not blocked.
-
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{6.6cm} >{\raggedright\arraybackslash}p{4.0cm}@{}}
-  \caption{Phase 2 plan for the AI, FPGA, and control subsystems.}\label{tab:tab5_2}\\
-  \toprule
-  \textbf{Weeks (Dates)} & \textbf{Tasks} & \textbf{Target Deliverables} \\
-  \midrule
-  \endfirsthead
-  \caption[]{Phase 2 plan for the AI, FPGA, and control subsystems (continued).}\\
-  \toprule
-  \textbf{Weeks (Dates)} & \textbf{Tasks} & \textbf{Target Deliverables} \\
-  \midrule
-  \endhead
-  \bottomrule
-  \endfoot
-
-        1--2 (Jan 4 -- Jan 17) & Rebuild the calibration set without test images, re-quantize, and re-measure. Try QAT if adjacent-lane IoU still drops noticeably & Updated INT8 and DPU metrics with zero test-set overlap \\
-    3--6 (Jan 18 -- Feb 14) & Rewrite the A53 pipeline in multi-threaded C++ with overlapping stages, and capture continuous frames from a webcam & AI pipeline reaching at least 30 FPS with a live camera \\
-    7--10 (Feb 15 -- Mar 14) & Calibrate the camera, convert masks into lane centers and obstacle distances in cm, transmit over UART, and integrate the PL pre-processing IP & Controller receives valid packets every frame, and the PL pre-processing IP matches the reference function bit-for-bit \\
-    11--14 (Mar 15 -- Apr 11) & Collect and label images from the vehicle camera, split an independent test set by video clip, fine-tune, and re-quantize & IoU on the vehicle test set and its gap relative to BDD100K \\
-    15--18 (Apr 12 -- May 9) & Run FSNet B2 on the custom CNN IP and verify every layer against the reference model & Match with the reference model, plus latency and resource comparisons against the DPU \\
-    19--20 (May 10 -- May 23) & Run closed-loop tests on the vehicle with the control subsystem for lane following and obstacle handling & End-to-end camera-to-control latency, FPS, and power consumption \\
-    21--22 (May 24 -- Jun 6) & Run final system measurements and complete the thesis report and paper draft & Final thesis report \\
-    \midrule
-    \multicolumn{3}{@{}l}{\textit{FPGA subsystem}} \\
-    7--10 (Feb 15 -- Mar 14) & Let the PL accept RGB or camera pixels directly, remove the Python packing step, and move network resizing and normalization into the PL & Lane branch no longer limited by the PS packing step \\
-    15--18 (Apr 12 -- May 9) & Integrate the lane pipeline and a custom CNN accelerator, replacing the DPU, into one bitstream & End-to-end latency and power of one bitstream \\
-    19--20 (May 10 -- May 23) & Mount the KV260 and a camera on the vehicle and test lane keeping in closed loop & Real-time closed-loop lane keeping results \\
-    \midrule
-    \multicolumn{3}{@{}l}{\textit{Control and embedded subsystem}} \\
-    1--4 (Jan 4 -- Jan 31) & Integrate the steering mechanism and the distance sensors, with a safety layer & Controller steers and stops for a nearby obstacle \\
-    5--8 (Feb 1 -- Feb 28) & Receive the perception packet and the lane state, and convert the units and the origin & Valid packets and lane states every frame \\
-    9--12 (Mar 1 -- Mar 28) & Measure the wheelbase, steering limits, and calibration coefficients on the vehicle & Measured values replace the assumed values \\
-    13--16 (Mar 29 -- Apr 25) & Add ESP32 telemetry to a cloud dashboard & Vehicle status visible remotely \\
-\end{longtable}
+The AI subsystem prioritizes on-board speed first, followed by controller outputs and vehicle-domain data, and finishes with the custom CNN IP and closed-loop driving. Section~\ref{sec:phase2_plan} places these steps in the shared plan.
 
 \section{FPGA Subsystem}
 \label{sec:fpga_conclusion}
@@ -102,7 +68,7 @@ Chapter~\ref{ch:implementation} are:
     Block RAM, and $7.77\%$ of the DSPs of the XCK26.
     \item \textbf{Speed and energy:} the PL processes one frame in $4.42$~ms
     ($226.3$~fps, $95.6\%$ of the analytical limit), $33.3\times$ faster than
-    OpenCV on the Cortex-A53. The end-to-end lane branch ($15.74$~ms and
+    OpenCV on the Cortex-A53 ($8.1\times$ including pixel packing). The end-to-end lane branch ($15.74$~ms and
     $61.5$~mJ per frame) is $4.4\times$ faster and uses $6.6\times$ less SOM
     energy than the DPU FSNet baseline.
 \end{itemize}
@@ -145,8 +111,9 @@ scenes to $0.139$ in heavy-shadow scenes
 (rows $380$--$699$) and the skipped angle range ($70^{\circ}$--$110^{\circ}$)
 were tuned for the BDD100K dashcam viewpoint; a camera mounted at a different
 height or angle requires these values to be re-tuned. The straight-line model
-also fits curved lanes only close to the vehicle, and errors grow near the hood
-($y = 700$).
+also fits curved lanes only close to the vehicle, and errors grow near the hood:
+at $y = 700$, the median center error reaches $228.5$~px over the $105$ frames
+with a labeled center.
 
 \textbf{Data transfer and packing overhead on the PS.} Each frame is packed by
 Python on the Cortex-A53 into 32-bit words with one padding byte per pixel
@@ -159,7 +126,7 @@ traffic by one third over packed 24-bit RGB.
 \textbf{Evaluation scope.} Power was measured on the whole SOM rail,
 not on the PL alone. The test set was also used during configuration selection (Section~\ref{sec:evaluation_setup}).
 
-\subsection{Phase 2 Plan}
+\subsection{Phase 2 Direction}
 \label{sec:fpga-future}
 
 The next phase addresses the limitations above and moves the system from
@@ -171,6 +138,9 @@ offline images to a moving platform:
     \item \textbf{Single bitstream:} integrate the lane detection pipeline and
     a custom CNN accelerator, replacing the DPU baseline, into one bitstream to
     measure true end-to-end latency and power.
+    \item \textbf{PL--AI lane calibration:} let the PL pipeline carry most of the
+    lane detection, and use the AI mask to re-tune the Hough voting band and the
+    skipped angle range when the two branches disagree.
     \item \textbf{Deployment on a scale vehicle:} mount the KV260 and a camera
     on the vehicle platform, and evaluate lane keeping in closed loop on a test track in
     real time.
@@ -215,7 +185,7 @@ The main limitation is that every result comes from simulation. The wheelbase of
 
 Furthermore, the vehicle-side parts are not built yet. The steering mechanism, the reception of the perception packet and the lane state, the distance sensors, the ESP32, and the remote monitoring are not yet available. The perception packet also gives obstacle distances in centimeters from the front bumper. Therefore, a conversion to meters at the axle midpoint is still needed before the control layer can use them (Section~\ref{sec:system_data_flow}).
 
-\subsection{Phase 2 Plan}
+\subsection{Phase 2 Direction}
 \label{sec:control-future}
 
 Phase 2 moves the control subsystem from simulation to the vehicle. The first step is to integrate the steering mechanism and the distance sensors. Next, the control layer will receive the perception packet and the lane state, and it will convert the units and the origin as described in Section~\ref{sec:system_data_flow}. After that, the wheelbase, the steering limits, and the calibration coefficients of Section~\ref{sec:steering-compensation} will be measured on the vehicle to replace the assumed values. Finally, the ESP32 telemetry will be added, and the whole system will be tested in closed loop together with the AI and FPGA branches. Table~\ref{tab:control_phase2} lists these tasks.
@@ -229,13 +199,41 @@ Phase 2 moves the control subsystem from simulation to the vehicle. The first st
     \toprule
     \textbf{No.} & \textbf{Task} & \textbf{Planned period} & \textbf{Dependency} \\
     \midrule
-    1 & Integrate the steering mechanism and the distance sensors & Weeks 1-4 (January) & Vehicle platform \\
-    2 & Receive the perception packet and the lane state, and convert the units and the origin & Weeks 5-8 (February) & Task 1 \\
-    3 & Measure the wheelbase, the steering limits, and the calibration coefficients on the vehicle & Weeks 9-12 (March) & Task 1 \\
-    4 & Add ESP32 telemetry & Weeks 13-16 (April) & Task 2 \\
-    5 & Test the whole system in closed loop with the AI and FPGA branches & Weeks 17-22 (May to early June) & Tasks 2, 3, 4 \\
+    1 & Integrate the steering mechanism and the distance sensors & Weeks 1--4 & Vehicle platform \\
+    2 & Receive the perception packet and the lane state, and convert the units and the origin & Weeks 5--6 & Task 1 \\
+    3 & Measure the wheelbase, the steering limits, and the calibration coefficients on the vehicle & Weeks 5--6 & Task 1 \\
+    4 & Add ESP32 telemetry & Weeks 11--12 & Task 2 \\
+    5 & Test the whole system in closed loop with the AI and FPGA branches & Weeks 13--16 & Tasks 2, 3, 4 \\
     \bottomrule
   \end{tabular}
 \end{table}
-{\small The planned periods are proposed and may change after discussion with the advisor.}
 
+\section{Phase 2 Plan}
+\label{sec:phase2_plan}
+
+Phase 2 covers 16 working weeks, from January 11 to May 16, 2027. The PL pipeline carries most of the lane detection, while the AI branch recalibrates it and detects obstacles on a custom CNN IP that replaces the DPU. Both results then drive the vehicle. Table~\ref{tab:tab5_2} lists the direction and the goal of every two weeks. If the CNN IP is late, the DPU stays in use.
+
+\begin{table}[H]
+  \centering
+  \caption{Phase 2 plan in two-week blocks.}
+  \label{tab:tab5_2}
+  \small
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}l l l@{}}
+    \toprule
+    \textbf{Weeks (Dates)} & \textbf{Direction} & \textbf{Goal} \\
+    \midrule
+    1--2 (Jan 11--24) & Clean baseline & Leak-free INT8 results, no pixel packing \\
+    3--4 (Jan 25 -- Feb 21)\textsuperscript{*} & Pre-processing in the PL & Bit-exact IP, vehicle steers and stops \\
+    5--6 (Feb 22 -- Mar 7) & Real-time AI pipeline & 30 FPS from a live camera, lane output in cm \\
+    7--8 (Mar 8--21) & Custom CNN IP & First CNN layer bit-exact on the board \\
+    9--10 (Mar 22 -- Apr 4) & Vehicle adaptation & CNN tuned on track images, slow lane keeping \\
+    11--12 (Apr 5--18) & Obstacle detection & 33.3 ms per frame, obstacle recall measured \\
+    13--14 (Apr 19 -- May 2) & PL--AI integration & One bitstream, AI-calibrated lane detection \\
+    15--16 (May 3--16) & Closed-loop driving & Vehicle keeps its lane and avoids obstacles \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  {\footnotesize \textsuperscript{*}Excludes the Lunar New Year break, February 1--14. The dates may change after discussion with the advisor.}
+\end{table}

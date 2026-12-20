@@ -7,15 +7,16 @@
 \subsection{Design Objectives}
 \label{sec:design_objectives}
 
-The system is a miniature autonomous vehicle that perceives the road with one front-facing camera and runs all processing on a Kria KV260 board. The design targets three goals at the same time:
+The system is a miniature autonomous vehicle that perceives the road with one front-facing camera and runs all processing on a Kria KV260 board. The design targets four goals at the same time:
 
 \begin{itemize}[leftmargin=1.8em, itemsep=6pt]
   \item \textbf{Real-time performance:} Achieve 30 frames per second, meaning each frame takes at most 33.3 ms from capture to output.
   \item \textbf{Accuracy:} Match the level of the related works in Section~\ref{sec:related_work} (YOLOP, HybridNets, and Tatar and Bayar), with measured results compared in Chapter 4.
-  \item \textbf{Hardware efficiency:} Use fewer parameters and multiply-accumulate operations (GMAC) than the reference networks, and run in INT8 on the accelerator to fit within the KV260 resources.
+  \item \textbf{Hardware efficiency:} Use fewer parameters and fewer multiply-accumulate operations (GMAC) than the reference networks, and run in INT8 on the accelerator to fit within the KV260 resources.
+  \item \textbf{Hardware lane detection:} Run a classical lane detection pipeline in the PL at one pixel per clock cycle, with every stage matching its software reference bit for bit.
 \end{itemize}
 
-These three goals pull against each other because a smaller network is harder to keep accurate. Therefore, we design a custom network within the accelerator's operator set and apply knowledge distillation to recover accuracy.
+The first three goals pull against each other because a smaller network is harder to keep accurate. Therefore, we design a custom network within the accelerator's operator set and apply knowledge distillation to recover accuracy.
 
 \subsection{Overall Architecture and System Data Flow}
 \label{sec:system_data_flow}
@@ -44,7 +45,7 @@ Regarding the communication link, the transport channel from the AI branch to th
 \subsection{Implementation Phases}
 \label{sec:phases}
 
-Development is split into two phases. Phase 1 builds the perception pipeline on the existing DPU and evaluates it with recorded datasets, while Phase 2 replaces these blocks with custom hardware and deploys the system onto the vehicle with real sensors (Table~\ref{tab:tab3_1}).
+Development is split into two phases. Phase 1 builds two perception branches, the segmentation network on the existing DPU and the lane detection pipeline as custom RTL in the PL, and evaluates both with recorded datasets. Phase 2 replaces the DPU with a custom CNN IP, combines both branches in one bitstream, and deploys the system onto the vehicle with real sensors (Table~\ref{tab:tab3_1}).
 
 \begin{table}[!htbp]
   \centering
@@ -55,6 +56,7 @@ Development is split into two phases. Phase 1 builds the perception pipeline on 
     \textbf{Component} & \textbf{Phase 1} & \textbf{Phase 2} \\
     \midrule
     Segmentation network & FSNet B2 on DPU B4096 (baseline), built from the INT8 handoff package & FSNet B2 on the custom CNN IP, matching the INT8 reference model bit-for-bit \\
+    Lane detection & Five RTL IPs in the PL with ego-lane selection on the PS, in a separate bitstream & Same pipeline in one bitstream with the CNN IP, with Hough limits calibrated from the AI mask \\
     Pre-processing & On the PS (A53) & Pre-processing IP on the PL (cropping, resizing, and INT8 quantization) \\
     Level 3 (cm units) & Assumed homography running in simulation & Real camera calibration \\
     Distance sensors & Simulation using nuScenes mini radar data and rule-based ultrasonic models & Real sensors mounted on the vehicle \\
@@ -777,27 +779,8 @@ lane identification. It operates in two phases: \textbf{Hough transform voting}
 during pixel streaming, followed by \textbf{peak detection} after the end of
 frame.
 
-\textbf{Hough transform.} To detect straight lines without the unbounded slope
-($m \to \infty$) that Cartesian slope-intercept form ($y = mx + c$) encounters
-on vertical markings---which is unsuitable for PL arithmetic---the Hough
-transform parameterizes each line in Hesse normal form~\cite{duda1972}, \cite[Sec.~13.8.1]{bailey2023}, \cite[Sec.~IV.B.1]{yun2024}:
-\begin{equation}
-    \rho = x \cos\theta + y \sin\theta,
-    \label{eq:fpga-hough-norm}
-\end{equation}
-which holds for any point $P(x, y)$ on the line, where $\rho$ is the signed
-perpendicular distance from the origin to the line and
-$\theta \in [0^\circ, 180^\circ)$ is the normal angle relative to the $x$-axis
-(Figure~\ref{fig:fpga-hough-geo}).
-
-\begin{figure}[H]
-    \centering
-    \includegraphics[width=0.65\textwidth]{graphics/lane/hough_normal_form.png}
-    \caption{Cartesian line equation versus Hesse normal parameterization.}
-    \label{fig:fpga-hough-geo}
-\end{figure}
-
-In image coordinates (where row index $y$ increases downward), shifting the
+\textbf{Hough transform.} This stage applies the line parameterization and the
+voting scheme of Section~\ref{sec:fpga-theory-hough}. In image coordinates (where row index $y$ increases downward), shifting the
 origin from the top-left corner to the frame center
 $(x_c, y_c) = (W/2, H/2)$ converts Equation~\eqref{eq:fpga-hough-norm} into
 \begin{equation}
@@ -811,11 +794,6 @@ $\Delta\theta = 1^\circ$ ($180$ angles) and $\Delta\rho = 2$~px ($735$ signed
 bins in $[-367, +367]$) yields a two-dimensional accumulator
 $\text{acc}[\theta][\rho]$ of $180 \times 735 = 132\,300$ cells.
 
-Conceptually like a 2D histogram, each edge pixel $(x, y)$ sweeps $\theta$
-across $0^\circ\text{--}179^\circ$ via Equation~\eqref{eq:fpga-hough-centre},
-tracing a sinusoidal curve in $(\theta, \rho)$ space and incrementing every
-crossed cell $\text{acc}[\theta][\rho]$ by one. Sinusoids from collinear edge
-pixels intersect at the same $(\theta, \rho)$ cell, forming a strong vote peak.
 Because Hough lines are infinite and carry no endpoints, non-road horizontal
 structures (horizon, overpasses, vehicle hood) can otherwise dominate the
 accumulator; voting is therefore restricted to a configurable vertical row

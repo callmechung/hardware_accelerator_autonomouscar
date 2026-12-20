@@ -319,8 +319,59 @@ Thus, requantization becomes only a bit shift. However, rounding a threshold $t$
 \section{FPGA Theoretical Background}
 \label{sec:fpga_background}
 
+\subsection{Target Platform and On-Chip Interfaces}
+\label{sec:fpga-theory-platform}
+
+The Kria KV260 carries a K26 system-on-module built around the XCK26, a Zynq
+UltraScale+ MPSoC~\cite{ds987}. Its processing system (PS) contains a quad-core
+Arm Cortex-A53 and a dual-core Cortex-R5F. Its programmable logic (PL) provides
+$117\,120$ LUTs, $234\,240$ flip-flops, $144$ Block RAM tiles, $64$ UltraRAM
+blocks, and $1\,248$ DSP slices. Both sides share one external DDR4 memory. The
+PS suits branch-heavy code on small data, whereas the PL suits regular pixel
+operations that repeat every clock cycle. Inside the PL, LUTs and flip-flops form
+the control logic and the pipeline registers, DSP slices multiply, and Block RAM
+holds the line buffers and the Hough accumulator.
+
+Three AXI protocols connect these parts. AXI4 moves bursts of data to and from
+memory addresses, and AXI4-Lite is its reduced form for single register
+accesses~\cite{ihi0022}. AXI4-Stream carries no addresses~\cite{ihi0051a}. A beat
+transfers only when the source asserts \texttt{TVALID} and the sink asserts
+\texttt{TREADY} in the same cycle, so a stalled stage holds back the stage before
+it without losing data. \texttt{TLAST} marks the end of a packet, and
+\texttt{TUSER} carries side information such as a start-of-frame flag. An AXI DMA
+joins the memory and the stream~\cite{pg021}: its MM2S channel reads a frame from
+DDR into the stream, and its S2MM channel writes the results back. In this
+thesis, pixels travel over AXI4-Stream, while the configuration registers and the
+Hough peaks use AXI4-Lite.
+
 \subsection{Hough Transform}
 \label{sec:fpga-theory-hough}
+
+To detect straight lines without the unbounded slope
+($m \to \infty$) that Cartesian slope-intercept form ($y = mx + c$) encounters
+on vertical markings---which is unsuitable for PL arithmetic---the Hough
+transform parameterizes each line in Hesse normal form~\cite{duda1972}, \cite[Sec.~13.8.1]{bailey2023}, \cite[Sec.~IV.B.1]{yun2024}:
+\begin{equation}
+    \rho = x \cos\theta + y \sin\theta,
+    \label{eq:fpga-hough-norm}
+\end{equation}
+which holds for any point $P(x, y)$ on the line, where $\rho$ is the signed
+perpendicular distance from the origin to the line and
+$\theta \in [0^\circ, 180^\circ)$ is the normal angle relative to the $x$-axis
+(Figure~\ref{fig:fpga-hough-geo}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.65\textwidth]{graphics/lane/hough_normal_form.png}
+    \caption{Cartesian line equation versus Hesse normal parameterization.}
+    \label{fig:fpga-hough-geo}
+\end{figure}
+
+Each edge pixel $(x, y)$ sweeps $\theta$ across $0^\circ\text{--}179^\circ$ via
+Equation~\eqref{eq:fpga-hough-norm}, tracing a sinusoidal curve in
+$(\theta, \rho)$ space. Every cell $\text{acc}[\theta][\rho]$ that the curve
+crosses is incremented by one, as in a 2D histogram. Sinusoids from collinear edge
+pixels intersect at the same $(\theta, \rho)$ cell, forming a strong vote peak.
 
 Table~\ref{tab:fpga-hough-ex} illustrates this voting mechanism on a $6 \times 6$
 binary edge map (top-left origin for simplicity, which differs from

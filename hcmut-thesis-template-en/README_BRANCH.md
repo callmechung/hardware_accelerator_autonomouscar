@@ -1,5 +1,7 @@
 # Branch `thesis-fpga`: phần FPGA (lane detection) của luận văn
 
+> **Cập nhật 20/12/2026:** branch này giờ chứa toàn bộ báo cáo đã gộp của ba thành viên (từ `qthang`, commit `4b05028`), cộng bìa mới và các sửa đổi ở phần FPGA và kế hoạch Phase 2. `main.tex` chỉ dùng `chapters/ch1_*.tex` đến `ch6_*.tex`. Các file riêng `chapters/ch3/`, `ch4/`, `ch5/`, `ch6/` và `appendix/` là bản FPGA cũ, không còn được `\input`. Phần bên dưới mô tả trạng thái ngày 19/12.
+
 Branch này đưa bản thảo phần FPGA của luận văn lên repo để cả nhóm review.
 **Chưa merge vào `main`.** Đọc kỹ mục "Trước khi merge" bên dưới trước khi mở hoặc duyệt PR.
 

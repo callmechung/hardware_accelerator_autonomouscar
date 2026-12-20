@@ -655,7 +655,7 @@ all \texttt{win\_\allowbreak{}*} flags low whenever \texttt{push = 0}.
 
 \texttt{gray\_\allowbreak{}converter} realizes Equation~\eqref{eq:fpga-gray} with the
 $Q0.16$ weights of Table~\ref{tab:fpga-gray-bitwidth} as a four-stage pipeline
-without division, rounding hardware, or saturation logic. Module parameters
+without a divider or saturation logic. Module parameters
 \texttt{COEF\_\allowbreak{}R}, \texttt{COEF\_\allowbreak{}G}, and \texttt{COEF\_\allowbreak{}B} (defaulting to
 BT.709; BT.601 selectable without datapath changes) are checked at elaboration
 time ($\texttt{SUM} = 2^{16}$). \texttt{u\_\allowbreak{}skid\_\allowbreak{}in} (4~bytes) and
@@ -749,7 +749,7 @@ magnitude and sector, and stage~2 registers the packed 16-bit \texttt{pixel}.
     two's-complement negation (six-term signed sums). Placing positive weights
     on the left column computes $-G_x$ and $+G_y$, leaving magnitudes unchanged
     while diagonal sector selection (Table~\ref{tab:fpga-nms-dir}) tests
-    opposite sign bits (\texttt{sx = gx[10] \^{} gy[10]}).
+    opposite sign bits (\texttt{sx = gx[10] $\oplus$ gy[10]}).
     \item \textbf{Bit widths:} Because $|G_x|, |G_y| \le 1020 < 1024$, 11-bit
     signed registers never hit $-1024$; each absolute value therefore inverts
     and increments only the lower 10~bits, and summing them yields 11-bit
@@ -1038,9 +1038,9 @@ directly since it is read only during \textsc{ST\_SCAN}. Qualifying edge pixels
 \texttt{x\_\allowbreak{}prime}\}$ into \texttt{hough\_\allowbreak{}fifo} ($512 \times 21$-bit simple
 dual-port Block RAM, 1-cycle read latency).
 
-\begin{figure}[H]
+\begin{figure}[p]
     \centering
-    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hough_wrapper_arch.png}
+    \includegraphics[angle=90,height=0.9\textheight]{graphics/lane/drawio/hough_wrapper_arch.png}
     \caption{Hough IP architecture.}
     \label{fig:fpga-hough-wrap}
 \end{figure}
@@ -1112,9 +1112,9 @@ pipeline; its valid bits (\texttt{v1a\_\allowbreak{}valid}--\texttt{v4\_\allowbr
     writes back to \texttt{acc\_\allowbreak{}bank[v4\_\allowbreak{}addr]} on \texttt{v4\_\allowbreak{}valid}.
 \end{itemize}
 
-\begin{figure}[H]
+\begin{figure}[p]
     \centering
-    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/hough_lane_arch.png}
+    \includegraphics[angle=90,height=0.9\textheight]{graphics/lane/drawio/hough_lane_arch.png}
     \caption{Hough voting lane architecture.}
     \label{fig:fpga-hough-lane}
 \end{figure}
@@ -1217,9 +1217,9 @@ were assembled as Verilog module references into one Vivado block design,
 \texttt{hough\_\allowbreak{}loopback}, linking the PL pipeline to the PS and DDR4
 (Figure~\ref{fig:fpga-soc-bd}).
 
-\begin{figure}[H]
+\begin{figure}[p]
     \centering
-    \includegraphics[width=0.8\textwidth]{graphics/lane/drawio/soc_block_design.png}
+    \includegraphics[angle=90,height=0.9\textheight]{graphics/lane/drawio/soc_block_design.png}
     \caption{Block design of the lane detection system.}
     \label{fig:fpga-soc-bd}
 \end{figure}
@@ -1387,8 +1387,7 @@ $\kappa \in [0.1, 1.0]$.
 
 \textbf{Dataset and test subsets.} All frames were drawn from one source
 dataset, BDD100K ($1280 \times 720$, Section~\ref{sec:data_preparation}),
-and grouped into three subsets plus a $100$-frame slice of Labeled-408
-(Table~\ref{tab:fpga-res-datasets}). Shadow-1000 consists of daytime BDD100K
+and grouped into three subsets (Table~\ref{tab:fpga-res-datasets}). Shadow-1000 consists of daytime BDD100K
 frames (whole-frame mean gray $\ge 80$, $\ge 15\%$ road coverage in rows
 $400\text{--}599$ from PC FP32 FSNet), grouped by the share of road pixels
 darker than $0.6\times$ their median intensity into normal ($< 5\%$), light
@@ -1408,7 +1407,6 @@ threshold ($< 80$) defines dark frames in Labeled-408.
         Highway-6 & 6 & Highway scenes & Milestones, PL streaming, CPU/DPU benchmarks, SOM power \\
         Shadow-1000 & 1\,000 & Daytime road scenes (400 normal, 300 light, 300 heavy shadow) & Bit-exact batch, latency breakdown, DPU power/energy, shadows \\
         Labeled-408 & 408 & Labeled test split (Table~\ref{tab:tab4_2}) & Lane accuracy, DPU fast path, mIoU \\
-        Labeled-408 slice & 100 & 100-frame subset of Labeled-408 (the only frames run in FP32) & FSNet INT8 vs.\ FP32 mIoU check \\
         \bottomrule
     \end{tabularx}
 \end{table}
@@ -1502,7 +1500,7 @@ golden-versus-board edge-map comparison with an all-zero difference panel.
 \textbf{Post-implementation resource utilization.} Table~\ref{tab:fpga-res-util}
 reports, module by module, the resources used by the implemented
 \texttt{hough\_\allowbreak{}\allowbreak loopback} design relative to the XCK26 device
-capacity (AMD DS987).
+capacity~\cite{ds987}.
 
 \begin{table}[H]
     \centering
@@ -1524,7 +1522,7 @@ capacity (AMD DS987).
         Processor System Reset    & $17$      & $52$      & $0$                 & $0$   \\
         \midrule
         \textbf{Total (report)\textsuperscript{*}} & \textbf{9\,966} & \textbf{12\,171} & \textbf{76 (51 + 50)} & \textbf{97} \\
-        XCK26 capacity (DS987)    & $117\,120$ & $234\,240$ & $144$             & $1\,248$ \\
+        XCK26 capacity~\cite{ds987} & $117\,120$ & $234\,240$ & $144$             & $1\,248$ \\
         \textbf{Device utilization} & \textbf{8.51\%} & \textbf{5.20\%} & \textbf{52.78\%} & \textbf{7.77\%} \\
         \bottomrule
     \end{tabularx}
@@ -1579,7 +1577,7 @@ pipeline against the four-thread Cortex-A53 OpenCV baseline on Highway-6.
 \textbf{End-to-end batch breakdown (Shadow-1000 and Labeled-408).}
 Table~\ref{tab:fpga-res-breakdown} and Figure~\ref{fig:fpga-res-breakdown} break down per-stage end-to-end latency
 (in milliseconds, measured with \texttt{dma.\allowbreak wait()}) for the RTL lane and DPU
-branches. Three observations follow:
+branches. Two observations follow:
 \begin{itemize}
     \item \textbf{Cortex-A53 bottleneck:} Hardware compute accounts for only
     $30.6\%$ ($4.82$~ms) of the RTL lane runtime and $4.5\%$ ($3.09$~ms) of the
@@ -1594,7 +1592,8 @@ branches. Three observations follow:
     masks ($y \in [450, 599]$) on $408/408$ frames.
 \end{itemize}
 Per-stage hardware latencies inside the PL (in clock cycles) are detailed in
-Section~\ref{sec:fpga-impl}, as no on-board cycle counters were instantiated.
+Sections~\ref{sec:fpga-impl-gray}--\ref{sec:fpga-impl-hough}, as no on-board cycle
+counters were instantiated.
 
 \begin{table}[H]
     \centering
@@ -1699,8 +1698,19 @@ miss rate; raw FSNet masks were evaluated over $y \in [450, 599]$ because the
 $640 \times 320$ FSNet crop stops above row~$600$. Self-reported confidence
 $\kappa$ (Section~\ref{sec:fpga-post}) is distinct from ground-truth accuracy.
 
-\textbf{Labeled-408 ground-truth results.} The DPU results are discussed in
-Section~\ref{sec:post_quantization}.
+\textbf{Labeled-408 ground-truth results.} Table~\ref{tab:fpga-res-quality}
+places the PL branch next to the DPU mask, whose results are discussed in
+Section~\ref{sec:post_quantization}. The PL branch produced a two-sided polygon
+on $225$ of the $350$ frames with a labeled ego lane ($64.3\%$). The other frames
+score~$0$, which pulls the mean strict IoU down to $0.299$; over the frames with a
+polygon alone, the mean is about $0.47$. Of the $277$ frames with a labeled
+center at $y = 560$, only $1.8\%$ had no detected center, yet the median error
+was $147.5$~px, and $59.2\%$ were more than $100$~px off or had no center. The
+branch therefore rarely loses the lane entirely. It more often locks onto a wrong
+boundary formed by vehicle, hood, or shadow edges. The hardware is not the cause,
+because all $408$ frames matched the golden model bit for bit. The two rows of
+the table cover different row bands, so their IoU values show a trend and not an
+exact gap.
 
 \begin{table}[H]
     \centering
@@ -1717,7 +1727,7 @@ Section~\ref{sec:post_quantization}.
         \bottomrule
     \end{tabularx}
     \vspace{2pt}
-    {\footnotesize \textsuperscript{*}Evaluated over $y \in [450, 599]$; all line-based methods were evaluated over $y \in [450, 719]$.}
+    {\footnotesize \textsuperscript{*}Evaluated over $y \in [450, 599]$ on $343$ frames with an ego-lane label; the PL branch was evaluated over $y \in [450, 719]$ on $350$ frames. Center errors use the $277$ frames with a labeled center at $y = 560$.}
 \end{table}
 
 \textbf{Unlabeled PL--DPU agreement (Highway-6 and Shadow-1000).} On unlabeled
@@ -1725,7 +1735,8 @@ sets, the PL polygon was compared against the DPU FSNet ego mask over
 $y \ge 450$ (measuring inter-method agreement rather than ground-truth
 accuracy). On Highway-6, the PL branch reported \texttt{both} on $6/6$ frames
 (confidence $0.88\text{--}0.96$) with a $0.902$ median IoU agreement
-($0.802\text{--}0.930$). On Shadow-1000, the PL branch reported \texttt{both}
+($0.802\text{--}0.930$). These six frames belong to the $11$ highway images used
+to set the post-processing parameters, so this is a best-case result. On Shadow-1000, the PL branch reported \texttt{both}
 on $64.6\%$ of frames ($15.9\%$ \texttt{left\_\allowbreak{}only}, $18.4\%$
 \texttt{right\_\allowbreak{}only}, $1.1\%$ \texttt{lost}), with median PL--DPU IoU agreement
 measuring $0.468$ (normal, $400$ frames), $0.325$ (light shadow, $300$ frames),
@@ -1755,7 +1766,7 @@ and~\ref{tab:fpga-res-quality}:
     $6.6\times$ higher SOM energy ($406.3$ vs.\ $61.5$~mJ), and $1.58$~W higher
     idle power.
     \item \textbf{PL branch:} The PL branch is the
-    fastest and lowest-energy option and matches DPU geometry on open highways
+    fastest and lowest-energy option end to end and matches DPU geometry on open highways
     ($0.902$ median agreement on Highway-6), but drops to $0.299$ IoU on
     Labeled-408 ($0.139$ agreement under heavy shadows) because straight-line
     Hough voting lacks semantic filtering against vehicle, hood, and shadow
