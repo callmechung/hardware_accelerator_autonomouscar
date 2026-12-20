@@ -106,9 +106,10 @@
 \newcommand{\@thesistype}{GRADUATION THESIS}
 \newcommand{\@major}{MAJOR: COMPUTER ENGINEERING}
 \newcommand{\@thesistitle}{(Your Thesis Title)}
-\newcommand{\@advisor}{Ph.D. (Advisor Full Name)}
+\newcommand{\@council}{(Council Name)}
+\newcommand{\@councilmembers}{(Council Member List)}
+\newcommand{\@supervisor}{Ph.D. (Supervisor Full Name)}
 \newcommand{\@students}{(Student List)}
-\newcommand{\@subcoverstudents}{(Student List)}
 \newcommand{\@place}{HO CHI MINH CITY}
 \newcommand{\@dateyear}{(MONTH YEAR)}
 
@@ -118,9 +119,10 @@
 \newcommand{\thesistype}[1]{\renewcommand{\@thesistype}{#1}}
 \newcommand{\major}[1]{\renewcommand{\@major}{#1}}
 \newcommand{\thesistitle}[1]{\renewcommand{\@thesistitle}{#1}}
-\newcommand{\advisor}[1]{\renewcommand{\@advisor}{#1}}
+\newcommand{\council}[1]{\renewcommand{\@council}{#1}}
+\newcommand{\councilmembers}[1]{\renewcommand{\@councilmembers}{#1}}
+\newcommand{\supervisor}[1]{\renewcommand{\@supervisor}{#1}}
 \newcommand{\students}[1]{\renewcommand{\@students}{#1}}
-\newcommand{\subcoverstudents}[1]{\renewcommand{\@subcoverstudents}{#1}}
 \newcommand{\place}[1]{\renewcommand{\@place}{#1}}
 \newcommand{\dateyear}[1]{\renewcommand{\@dateyear}{#1}}
 
@@ -135,91 +137,82 @@
 \newcommand{\@drawcoverframe}{%
   \begin{tikzpicture}[remember picture, overlay]
     \draw[line width=2.2pt]
-      ($(current page.north west) + (2.0cm,-1.6cm)$)
+      ($(current page.north west) + (2.8cm,-1.6cm)$)
       rectangle
-      ($(current page.south east) + (-1.6cm,1.6cm)$);
+      ($(current page.south east) + (-1.3cm,1.6cm)$);
     \draw[line width=0.8pt]
-      ($(current page.north west) + (2.15cm,-1.75cm)$)
+      ($(current page.north west) + (2.95cm,-1.75cm)$)
       rectangle
-      ($(current page.south east) + (-1.75cm,1.75cm)$);
+      ($(current page.south east) + (-1.45cm,1.75cm)$);
   \end{tikzpicture}%
+}
+
+% --- Blocks shared by the Cover and the Sub-Cover ---
+\newcommand{\@coverheading}{%
+  {\fontsize{14}{18}\selectfont\bfseries \@upperuni \par}
+  {\fontsize{14}{18}\selectfont\bfseries \@university \par}
+  {\fontsize{14}{18}\selectfont\bfseries \@faculty \par}
+}
+\newcommand{\@covertitle}[1]{% #1: gap between the document type and the title
+  {\fontsize{15}{19}\selectfont\bfseries \@thesistype \par}
+  \vspace{#1}
+  {\setstretch{1.35}\fontsize{15}{21}\selectfont\bfseries \@thesistitle \par}
+  \vspace{4.5pt}
+  {\fontsize{13}{16}\selectfont \@major \par}
+}
+% Council, supervisor, and students. \councilmembers and \students hold table rows.
+\newcommand{\@coverpeople}{%
+  {\fontsize{12}{17}\selectfont
+  \begin{tabular}{@{}r@{ :\hspace{1em}}l@{}}
+    \textbf{COUNCIL} & \@council \\
+    \@councilmembers
+    \textbf{SUPERVISOR} & \@supervisor \\[8pt]
+    \multicolumn{2}{c}{\textbf{---o0o---}} \\[8pt]
+    \textbf{STUDENTS} & \begin{tabular}[t]{@{}l@{\hspace{1.2em}}l@{}} \@students \end{tabular}
+  \end{tabular}\par}
 }
 
 % --- Main Cover Page (Hard Cover) ---
 \newcommand{\makecoverpage}{%
   \begin{titlepage}
-    \@drawcoverframe
     \centering
+    \setlength{\parskip}{0pt}%
+    \@drawcoverframe\par
     \vspace*{0.2cm}
-    {\fontsize{12}{15}\selectfont\bfseries \@upperuni \par}
-    {\fontsize{13}{16}\selectfont\bfseries \@university \par}
-    {\fontsize{12}{15}\selectfont\bfseries \@faculty \par}
+    \@coverheading
 
     \vspace{0.8cm}
     \includegraphics[width=2.8cm]{graphics/hcmut.png}
 
     \vspace{0.8cm}
-    {\fontsize{16}{20}\selectfont\bfseries \@thesistype \par}
-    \vspace{0.25cm}
-    {\fontsize{12}{15}\selectfont\bfseries \@major \par}
-
-    \vspace{1.2cm}
-    \begin{minipage}{0.88\textwidth}
-      \centering
-      \setstretch{1.35}
-      {\fontsize{15}{21}\selectfont\bfseries \@thesistitle \par}
-    \end{minipage}
+    \@covertitle{1.6pt}
 
     \vfill
-    \begin{flushleft}
-      \hspace{2.2cm}
-      \begin{tabular}{@{}l l@{}}
-        \textbf{Advisor:}  & \@advisor \\[6pt]
-        \textbf{Students:} & \begin{tabular}[t]{@{}l@{}} \@students \end{tabular}
-      \end{tabular}
-    \end{flushleft}
+    \@coverpeople
 
     \vspace{1.4cm}
     {\fontsize{12}{15}\selectfont\bfseries \@place, \@dateyear \par}
-    \vspace*{0.2cm}
+    \vspace*{0.83cm}
   \end{titlepage}
 }
 
 % --- Sub-Cover Page (Inner Title Page) ---
 \newcommand{\makesubcoverpage}{%
   \begin{titlepage}
-    \@drawcoverframe
     \centering
+    \setlength{\parskip}{0pt}%
+    \@drawcoverframe\par
     \vspace*{0.2cm}
-    {\fontsize{12}{15}\selectfont\bfseries \@upperuni \par}
-    {\fontsize{13}{16}\selectfont\bfseries \@university \par}
-    {\fontsize{12}{15}\selectfont\bfseries \@faculty \par}
+    \@coverheading
 
-    \vspace{1.0cm}
-    {\fontsize{15}{19}\selectfont\bfseries \@thesistype \par}
-    \vspace{0.25cm}
-    {\fontsize{12}{15}\selectfont\bfseries \@major \par}
-
-    \vspace{1.2cm}
-    \begin{minipage}{0.88\textwidth}
-      \centering
-      \setstretch{1.35}
-      {\fontsize{15}{21}\selectfont\bfseries \@thesistitle \par}
-    \end{minipage}
-
-    \vspace{1.4cm}
-    \begin{flushleft}
-      \hspace{1.4cm}
-      \begin{tabular}{@{}l l@{}}
-        \textbf{Advisor:}  & \@advisor \\[8pt]
-        \textbf{Students:} & \begin{tabular}[t]{@{}l@{}} \@subcoverstudents \end{tabular}
-      \end{tabular}
-    \end{flushleft}
+    \vspace{1.8cm}
+    \@covertitle{4.4pt}
 
     \vfill
-    {\small\itshape (Sub-cover page -- Add Defense Committee / Reviewer signature blocks per Faculty guidelines if required)\par}
-    \vspace{0.8cm}
+    \@coverpeople
+
+    \vspace{1.6cm}
     {\fontsize{12}{15}\selectfont\bfseries \@place, \@dateyear \par}
-    \vspace*{0.2cm}
+    \vspace*{0.83cm}
   \end{titlepage}
 }
