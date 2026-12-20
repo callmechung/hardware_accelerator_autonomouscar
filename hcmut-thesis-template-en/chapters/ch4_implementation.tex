@@ -47,7 +47,7 @@ To prepare model inputs, all images are cropped to (0, 0, 1280, 600) to remove t
     \textbf{Split} & \textbf{Images} & \textbf{Notes} \\
     \midrule
     FSNet B2 training & 32,376 & 2,826 full-label images (8.7\%), with label 254 covering about 76.4\% of pixels as estimated by the training script \\
-    INT8 calibration & 200 & Sampled from the training set and stratified by brightness and road ratio (3$\times$3 groups) \\
+    INT8 calibration & 200 & Reference model only, sampled from the training set and stratified by brightness and road ratio (3$\times$3 groups). The DPU uses a separate 30-image list (Section~\ref{sec:post_quantization}) \\
     Test & 408 & Full labels, including 351 daytime images and 57 dark images (mean grayscale value below 80) \\
     \bottomrule
   \end{tabular}
@@ -141,7 +141,7 @@ In Phase 1, the custom CNN IP is not yet complete, so FSNet B2 runs on the Xilin
   \label{fig:fig4_1}
 \end{figure}
 
-On the PC, the network is rebuilt using weights from the handoff ONNX model, and its outputs are verified to match ONNX Runtime. Next, the Vitis AI quantizer calibrates the model on 200 BDD100K images, and the compiler builds it for the DPUCZDX8G in the B4096 configuration. Because Vitis AI uses power-of-two scales instead of the per-channel scales in the handoff package, DPU outputs do not match the reference model bit-for-bit and are compared using IoU instead.
+On the PC, the network is rebuilt using weights from the handoff ONNX model, and its outputs are verified to match ONNX Runtime. Next, the Vitis AI quantizer calibrates the model on 30 BDD100K images, and the compiler builds it for the DPUCZDX8G in the B4096 configuration. Because Vitis AI uses power-of-two scales instead of the per-channel scales in the handoff package, DPU outputs do not match the reference model bit-for-bit and are compared using IoU instead.
 
 On the board, each frame passes through three stages. First, pre-processing on the Cortex-A53 crops the frame, resizes it to 640 $\times$ 320 using the same bilinear filter as in training, and quantizes it to the DPU input fixed-point scale. Second, the DPU runs inference to produce 4 $\times$ 40 $\times$ 80 logits. Third, post-processing on the A53 upsamples the logits to 320 $\times$ 640 and applies argmax to output the four-class mask. Alongside this standard path, we built a fast path. Since normalization and quantization depend only on pixel value and color channel, they are replaced by a precomputed 3 $\times$ 256 lookup table (LUT). In addition, post-processing computes only the lane-band rows needed by the controller. Across all 408 test images, the fast path produces the exact same INT8 inputs and mask rows as the standard path (408/408).
 
@@ -270,7 +270,7 @@ Table~\ref{tab:tab4_6} and Figure~\ref{fig:fig4_4}a compare the FP32 model, our 
   \end{tabular}
 \end{table}
 
-Compared to FP32, the largest accuracy drop occurs on the adjacent lane class, at 0.0079 for the reference model and 0.0047 for the DPU. Meanwhile, road IoU drops by at most 0.001, and the INT8 reference mask matches the FP32 mask on 99.27\% of all pixels. Using 99.99th-percentile calibration also outperforms max-value calibration across all three road classes, such as 0.6702 versus 0.6672 on the adjacent lane. The DPU scores slightly higher than the reference model because it uses a different quantizer and calibration set, so they represent two separate quantization options rather than one being more accurate by design. However, the DPU's 200-image calibration list excluded only the 100 handoff test images instead of all 408 test images. Therefore, some calibration images may overlap with the test set, which has not yet been checked.
+Compared to FP32, the largest accuracy drop occurs on the adjacent lane class, at 0.0079 for the reference model and 0.0047 for the DPU. Meanwhile, road IoU drops by at most 0.001, and the INT8 reference mask matches the FP32 mask on 99.27\% of all pixels. Using 99.99th-percentile calibration also outperforms max-value calibration across all three road classes, such as 0.6702 versus 0.6672 on the adjacent lane. The DPU scores slightly higher than the reference model because it uses a different quantizer and calibration set, so they represent two separate quantization options rather than one being more accurate by design. However, the DPU was calibrated on only 30 images, and two of them also belong to the 408 test images. On the remaining 406 images, the DPU IoU differs by less than 0.001 from Table~\ref{tab:tab4_6} in every class, so this overlap has little effect on the results. Phase 2 will repeat the DPU calibration with the 200 training images of the reference model.
 
 \begin{figure}[htbp]
   \centering

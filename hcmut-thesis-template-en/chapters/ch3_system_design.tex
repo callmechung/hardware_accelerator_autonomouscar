@@ -235,7 +235,7 @@ This block converts BDD100K images and masks into pairs of 640 $\times$ 320 imag
   \end{tabular}
 \end{table}
 
-\textbf{Handling Key Challenges.} Two data problems must be solved in this block. First, most images have only drivable area masks and lack road masks. Instead of discarding these images, the design assigns label 254 to pixels outside the two lanes and handles them separately in the loss function. Second, frames from the same video are nearly identical, which can cause data leakage between the training and test sets. To prevent this issue, the dataset is split by video. In addition, the INT8 calibration images are selected from the training set so that they do not overlap with the test images.
+\textbf{Handling Key Challenges.} Two data problems must be solved in this block. First, most images have only drivable area masks and lack road masks. Instead of discarding these images, the design assigns label 254 to pixels outside the two lanes and handles them separately in the loss function. Second, frames from the same video are nearly identical, which can cause data leakage between the training and test sets. To prevent this issue, the dataset is split by video. In addition, the INT8 calibration images of the reference model are selected from the training set, so they do not overlap with the test images. The DPU uses a separate calibration list, which is discussed in Section~\ref{sec:post_quantization}.
 
 \subsubsection{FSNet B2 Network Block}
 \label{sec:fsnet_block}
