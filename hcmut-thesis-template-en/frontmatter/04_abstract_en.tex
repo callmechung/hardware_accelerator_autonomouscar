@@ -1,15 +1,13 @@
 \frontchapter{Abstract}
 
-[Paragraph 1 -- Context \& Motivation: Briefly describe the domain problem, why existing approaches fall short, and the practical motivation behind your graduation thesis.]
+A miniature autonomous vehicle must perceive the road with very limited computing resources. Detection models only recognize the classes they were trained on, so an unseen object on the lane can be missed. Classical lane detection is cheap, but it loses accuracy under shadows and worn markings. Therefore, this thesis uses drivable-area segmentation, which labels the road itself instead of a fixed list of objects.
 
-[Paragraph 2 -- Proposed Solution: Summarize your proposed architecture, algorithms, or engineering system across its main components or layers.]
+We built the perception and control parts of the vehicle on a Kria KV260 board. The system has three parts:
 \begin{enumerate}[leftmargin=1.8em, itemsep=4pt]
-  \item \textbf{[Component / Layer 1]:} [Concise summary of the first major subsystem.]
-  \item \textbf{[Component / Layer 2]:} [Concise summary of the second major subsystem.]
-  \item \textbf{[Component / Layer 3]:} [Concise summary of the third major subsystem.]
+  \item \textbf{AI branch:} FSNet B2, a lightweight four-class segmentation network, is quantized to INT8 and runs on the Xilinx DPU of the KV260.
+  \item \textbf{PL branch:} An RTL pipeline in the programmable logic converts each frame to grayscale, finds edges, selects the threshold from a histogram, applies hysteresis, and runs a Hough transform that returns the Top-16 peaks.
+  \item \textbf{Control and embedded:} An Ackermann model with a speed-dependent steering limit and a quintic avoidance path is verified in simulation.
 \end{enumerate}
 
-[Paragraph 3 -- Key Results: Summarize the testbed/dataset used and your measured outcomes (accuracy, latency, throughput, or usability improvements).]
+On 408 BDD100K test images, the INT8 model on the DPU reaches an ego-lane IoU of 0.8257 and a road IoU of 0.8999. The DPU runs the network in 3.09 ms, while the full AI pipeline takes 69.0 ms (14.5 FPS) on the standard path and 50.4 ms (19.8 FPS) on the fast path, at 5.79 W. The RTL pipeline processes a frame in 4.42 ms, which is 33.3 times faster than OpenCV on the Cortex-A53. However, its strict ego-lane IoU is 0.299, compared with 0.840 for the DPU. In simulation, the steering limit was checked over 200,901 combinations, and the fitted coefficients reduced the trajectory position error from 13.483 mm to 1.786 mm. Three limits remain. The test set is small and was also used to select configurations, the control results come from simulation only, and the branches have not yet run together on the vehicle.
 
-\vspace{0.5cm}
-\noindent\textbf{Keywords:} [Keyword 1], [Keyword 2], [Keyword 3], [Keyword 4], [Keyword 5].

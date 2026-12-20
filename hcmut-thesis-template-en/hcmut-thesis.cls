@@ -26,7 +26,6 @@
 
 % --- Core Packages ---
 \RequirePackage{graphicx}
-\RequirePackage{float}
 \RequirePackage{amsmath,amssymb}
 \RequirePackage{booktabs,array,longtable,tabularx,multirow}
 \RequirePackage{setspace}
