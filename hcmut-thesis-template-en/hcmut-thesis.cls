@@ -168,7 +168,7 @@
     \@councilmembers
     \textbf{SUPERVISOR} & \@supervisor \\[8pt]
     \multicolumn{2}{c}{\textbf{---o0o---}} \\[8pt]
-    \textbf{STUDENTS} & \begin{tabular}[t]{@{}l@{\hspace{1.2em}}l@{}} \@students \end{tabular}
+    \textbf{STUDENTS} & \begin{tabular}[t]{@{}l@{\hspace{1em}--\hspace{1em}}l@{}} \@students \end{tabular}
   \end{tabular}\par}
 }
 
