@@ -2038,3 +2038,12 @@ Table~\ref{tab:steering-original-6.3} compares the constant requested steering a
 \end{table}
 The simulation checks 501 speeds and 401 steering requests (200,901 combinations), using \(k_s=1\) and \(p_8=0\) as illustrative calibration values. Angle and command clipping agree numerically, and the mechanical and modeled acceleration limits are satisfied to numerical tolerance. These results verify the mathematical implementation only. If clipping prevents the vehicle from following an avoidance path, the speed must be reduced or the path recalculated; collision clearance must be checked again. The actual values of \(\gamma_{\max}\) and \(a_{y,\max}\) remain subject to measurement and validation.
 \par\endgroup
+
+\section{Attached Links}
+\label{sec:attached_links}
+
+The source code of the three subsystems is available in the project repository, in the folders \texttt{ai\_computervision}, \texttt{fpga\_ip}, and \texttt{ackermann\_sim}.
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item GitHub repository:\\ {\color{blue}\url{https://github.com/callmechung/hardware_accelerator_autonomouscar}}
+\end{itemize}
