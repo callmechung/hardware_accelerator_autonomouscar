@@ -1,0 +1,580 @@
+% =========== 5.4 Lane Detection Results on the KV260 ===========
+\section{Lane Detection Results on the KV260}
+\label{sec:fpga-res}
+
+This section evaluates the Kria KV260 lane-detection pipeline
+(Sections~\ref{sec:fpga-pipeline} and~\ref{sec:fpga-impl}), covering the
+experimental setup (Section~\ref{sec:fpga-res-setup}), functional verification
+and implementation resources
+(Sections~\ref{sec:fpga-res-correct}--\ref{sec:fpga-res-util}), runtime and
+power (Sections~\ref{sec:fpga-res-perf}--\ref{sec:fpga-res-power}), lane
+accuracy (Section~\ref{sec:fpga-res-quality}), comparisons with baselines and
+prior FPGA work (Sections~\ref{sec:fpga-res-compare}--\ref{sec:fpga-res-related}),
+and a summary (Section~\ref{sec:fpga-res-summary}), leaving limitations to
+Chapter~\ref{ch:conclusion}. Every result states its source, test subset, and
+measurement mode.
+
+
+% =========== 5.4.1 Experimental Setup ===========
+\subsection{Experimental Setup}
+\label{sec:fpga-res-setup}
+
+\textbf{Platform and configuration.} All bitstreams were synthesized and
+implemented in Vivado~2025.1, and all on-board measurements ran on an AMD Kria
+KV260 under Ubuntu 22.04.5 and Kria-PYNQ v3.0: lane-pipeline measurements on
+the three subsets used the \texttt{hough\_\allowbreak loopback} bitstream at $250$~MHz
+(Section~\ref{sec:fpga-integration}), milestone checks used the six incremental
+bitstreams, and the DPU baseline used its own overlay. Across all frames, Hough
+voting was restricted to rows $380\text{--}699$ (\texttt{Y\_CUT\_TOP},
+\texttt{Y\_CUT\_BOT}) and skipped $\theta \in [70^{\circ}, 110^{\circ}]$
+(\texttt{THETA\_SKIP\_LO}, \texttt{THETA\_SKIP\_HI}); PS post-processing
+(Section~\ref{sec:fpga-post}) used $y_{\text{top}} = 450$,
+$y_{\text{bot}} = 719$, $(\lambda_c, \lambda_w, \lambda_v) = (0.5, 1.0, 0.15)$,
+$(\lambda_1, \lambda_2, \lambda_3) = (0.4, 0.3, 0.3)$, and
+$\kappa \in [0.1, 1.0]$.
+
+\textbf{Dataset and test subsets.} All frames were drawn from one source
+dataset, BDD100K ($1280 \times 720$, Chapter~\ref{ch:theoretical_background}),
+and grouped into three subsets plus a $100$-frame slice of Labeled-408
+(Table~\ref{tab:fpga-res-datasets}). Shadow-1000 consists of daytime BDD100K
+frames (whole-frame mean gray $\ge 80$, $\ge 15\%$ road coverage in rows
+$400\text{--}599$ from PC FP32 FSNet), grouped by the share of road pixels
+darker than $0.6\times$ their median intensity into normal ($< 5\%$), light
+($5\text{--}20\%$), and heavy ($\ge 20\%$) shadow classes; the same mean-gray
+threshold ($< 80$) defines dark frames in Labeled-408.
+
+\begin{table}[H]
+    \centering
+    \caption{BDD100K test subsets used for KV260 evaluation.}
+    \label{tab:fpga-res-datasets}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Subset} & \textbf{Frames} & \textbf{Content} & \textbf{Evaluation role} \\
+        \midrule
+        Highway-6 & 6 & Highway scenes & Milestones, PL streaming, CPU/DPU benchmarks, SOM power \\
+        Shadow-1000 & 1\,000 & Daytime road scenes (400 normal, 300 light, 300 heavy shadow) & Bit-exact batch, latency breakdown, DPU power/energy, shadows \\
+        Labeled-408 & 408 & Labeled test images ($640 \times 320$ masks: not road, other road, ego, adjacent lane; 351 day, 57 dark) & Lane accuracy, fusion, DPU fast path, mIoU \\
+        Labeled-408 slice & 100 & 100-frame subset of Labeled-408 (the only frames run in FP32) & FSNet INT8 vs.\ FP32 mIoU check \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Measurement methodology.} Cortex-A53 runtime was measured under two
+wait modes, reported separately to isolate Python wrapper overhead: polling
+\texttt{STATUS.\allowbreak DONE} in continuous streaming and PYNQ's
+\texttt{dma.\allowbreak wait()} in batch runs. Power was sampled from the
+on-board INA260 sensor on the $5$~V \textbf{SOM rail} (PS, PL, and DDR
+combined, not isolated PL power); because idle power drifts across board runs
+(sessions), power is compared strictly within the same session. Functional
+correctness was verified bit-for-bit against the chained golden models
+(Section~\ref{sec:fpga-verif}): milestone checks compared the full S2MM buffer
+plus \texttt{FRAME\_\allowbreak ID}, \texttt{N\_\allowbreak VALID}, and all
+$16$ \texttt{PEAK} words, whereas batch runs compared all $16$ \texttt{PEAK}
+words, \texttt{N\_\allowbreak VALID}, and the total edge-pixel count.
+
+\textbf{Baselines.} Two on-board baselines were evaluated on the KV260: a CPU
+baseline running OpenCV~4.11.0 (grayscale, Canny, and \texttt{HoughLines}) on
+the on-board Cortex-A53, evaluated on Highway-6 only due to its high runtime,
+and a DPU baseline running the team's FSNet~INT8 segmentation model on the
+DPU-PYNQ \texttt{DPUCZDX8G} B4096 overlay. Because FSNet outputs pixel masks
+rather than Hough lines, the RTL and DPU branches are compared at the system
+level on latency, SOM power, and lane accuracy.
+
+
+% =========== 5.4.2 Functional Verification ===========
+\subsection{Functional Verification}
+\label{sec:fpga-res-correct}
+
+Table~\ref{tab:fpga-res-bitexact} summarizes on-board bit-exact verification
+against the chained golden models across all three subsets. On Highway-6, the
+six incremental milestone bitstreams L1--L6 of
+Table~\ref{tab:fpga-bd-milestones} (DMA, grayscale, Sobel, NMS, hysteresis, and
+Hough) passed $37/37$ checks---$1$ random DMA payload check (L1), $6$ frames
+per stage across L2--L5 ($24$ checks), and $6$ edge-map plus $6$ CSR checks on
+L6 ($12$ checks). Black-frame and reset-configuration cases were covered in
+earlier integration sessions (Section~\ref{sec:fpga-verif}). The final
+\texttt{hough\_loopback} bitstream was then run under a single overlay load on
+the two long batches, matching the golden output on $1\,000/1\,000$ frames of
+Shadow-1000 and $408/408$ frames of Labeled-408 with zero overruns. Because no
+ILA was instantiated, correctness was established strictly through end-to-end
+output comparison.
+
+\begin{table}[H]
+    \centering
+    \caption{On-board bit-exact functional verification summary.}
+    \label{tab:fpga-res-bitexact}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Subset} & \textbf{Bitstream(s)} & \textbf{Verified outputs} & \textbf{Bit-exact} & \textbf{\texttt{FRAME\_ID}} & \textbf{\texttt{OVERRUN}} \\
+        \midrule
+        Highway-6\textsuperscript{*} & L1--L6 (6 stages) & Full S2MM buffer + CSRs & $37/37$ & $6$ (L6) & $0$ \\
+        Shadow-1000 & \texttt{hough\_loopback} & \texttt{PEAK[0..15]}, \texttt{N\_VALID}, edge count & $1\,000/1\,000$ & $1\,000$ & $0$ \\
+        Labeled-408 & \texttt{hough\_loopback} & \texttt{PEAK[0..15]}, \texttt{N\_VALID}, edge count & $408/408$ & N/R\textsuperscript{$\dagger$} & $0$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}L3 verified $L_1$ magnitude directly while L4--L6 verified gradient orientation indirectly. \textsuperscript{$\dagger$}Not recorded during the Labeled-408 batch run.}
+\end{table}
+
+Figures~\ref{fig:fpga-res-chain}--\ref{fig:fpga-res-panel} show the verified
+on-board outputs on a Highway-6 frame: the PL pipeline stages (L2--L6), the PS
+post-processed ego lane (Section~\ref{sec:fpga-post}), and the
+golden-versus-board edge-map comparison with an all-zero difference panel.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/results/res_chain.png}
+    \caption{PL pipeline stage outputs (L2--L6) on a Highway-6 frame.}
+    \label{fig:fpga-res-chain}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\textwidth]{graphics/results/ego_lane_board.png}
+    \caption{PS ego-lane output on the same Highway-6 frame.}
+    \label{fig:fpga-res-ego}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/results/edge_00_panel.png}
+    \caption{Golden-versus-board edge-map comparison on Highway-6.}
+    \label{fig:fpga-res-panel}
+\end{figure}
+
+
+% =========== 5.4.3 Synthesis and Implementation Results ===========
+\subsection{Synthesis and Implementation Results}
+\label{sec:fpga-res-util}
+
+\textbf{Post-implementation resource utilization.} Table~\ref{tab:fpga-res-util}
+reports, module by module, the resources used by the implemented
+\texttt{hough\_\allowbreak loopback} design relative to the XCK26 device
+capacity (AMD DS987).
+
+\begin{table}[H]
+    \centering
+    \caption{Post-implementation resource utilization of \texttt{hough\_loopback}.}
+    \label{tab:fpga-res-util}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X r r c r}
+        \toprule
+        \textbf{Block} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM tiles (36K + 18K)} & \textbf{DSP} \\
+        \midrule
+        Grayscale                 & $88$      & $110$     & $0$                 & $3$   \\
+        Sobel                     & $296$     & $200$     & $1$ ($1 + 0$)       & $0$   \\
+        NMS + Otsu                & $1\,122$  & $2\,084$  & $2.5$ ($2 + 1$)     & $4$   \\
+        Hysteresis                & $94$      & $48$      & $1$ ($0 + 2$)       & $0$   \\
+        Hough                     & $4\,519$  & $4\,076$  & $69.5$ ($46 + 47$)  & $90$  \\
+        AXI DMA                   & $1\,434$  & $2\,132$  & $2$ ($2 + 0$)       & $0$   \\
+        SmartConnect (ctrl + data)& $2\,395$  & $3\,467$  & $0$                 & $0$   \\
+        Processor System Reset    & $17$      & $52$      & $0$                 & $0$   \\
+        \midrule
+        \textbf{Total (report)\textsuperscript{*}} & \textbf{9\,966} & \textbf{12\,171} & \textbf{76 (51 + 50)} & \textbf{97} \\
+        XCK26 capacity (DS987)    & $117\,120$ & $234\,240$ & $144$             & $1\,248$ \\
+        \textbf{Device utilization} & \textbf{8.51\%} & \textbf{5.20\%} & \textbf{52.78\%} & \textbf{7.77\%} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Includes $+1$ LUT and $+2$ FFs of top-level interconnect glue; UltraRAM usage is $0/64$ blocks.}
+\end{table}
+
+The Hough IP dominates memory and arithmetic, consuming $91.4\%$ of the
+design's BRAM tiles ($45$ banks of $2\,940 \times 11$~bits) and $90$ of $97$
+DSPs ($2$ per voting lane), whereas all upstream streaming cores stay
+lightweight. Block RAM ($52.78\%$) is therefore the tightest resource if a DPU
+or CNN accelerator is co-integrated into the same bitstream, while all $64$
+URAM blocks remain free.
+
+\textbf{Post-route timing.} The implemented \texttt{hough\_loopback} design
+closed all timing constraints at $250$~MHz with $+0.089$~ns WNS and $+0.010$~ns
+WHS, with no failing endpoints; every milestone bitstream likewise satisfied
+$\text{WNS}, \text{WHS} \ge 0$ prior to board deployment.
+
+
+% =========== 5.4.4 Throughput and Latency ===========
+\subsection{Throughput and Latency}
+\label{sec:fpga-res-perf}
+
+\textbf{Ideal versus measured PL throughput (Highway-6).} At $250$~MHz,
+streaming one $1280 \times 720$ frame requires $921\,600$ cycles ($3.69$~ms)
+and the Hough peak scan adds $182 \times 737 = 134\,134$ cycles ($1\,055\,734$
+cycles total), giving an analytical ideal PL runtime of $4.22$~ms ($236.8$~fps).
+On Highway-6, continuous PL execution reached $95.6\%$ of this ideal, while
+$6$-frame DMA medians across milestones L2--L6 stayed flat at
+$3.91\text{--}3.93$~ms, confirming no throughput penalty as pipeline stages
+were added. Table~\ref{tab:fpga-res-highway-time} compares the measured PL
+pipeline against the four-thread Cortex-A53 OpenCV baseline on Highway-6.
+
+\begin{table}[H]
+    \centering
+    \caption{PL versus CPU runtime on Highway-6.}
+    \label{tab:fpga-res-highway-time}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X r r c}
+        \toprule
+        \textbf{Configuration} & \textbf{Stage medians (ms)} & \textbf{Total (ms)} & \textbf{FPS} & \textbf{Speedup} \\
+        \midrule
+        CPU OpenCV (4 threads)\textsuperscript{*} & Gray $1.07$ + Canny $8.01$ + Hough $138.52$ & $147.24$ & $6.8$ & $1.0\times$ \\
+        PS BGR packing + PL pipeline & BGR packing $13.86$ + PL $4.42$ & $18.28$ & $54.7$ & $8.1\times$ \\
+        \textbf{PL pipeline only} & \textbf{DMA $3.83$ $\to$ \texttt{DONE} $4.42$ (p99 $4.44$)} & \textbf{4.42} & \textbf{226.3} & \textbf{33.3$\times$} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Measured on Cortex-A53; total is the median of the measured chain, so stage medians do not add exactly. Standalone NumPy $L_1$ Sobel measured $14.16$~ms for reference; BGR packing was measured with the notebook routine, whereas the batch script measured $9.66$~ms (Table~\ref{tab:fpga-res-breakdown}). PL timed by polling \texttt{STATUS.DONE} over $600$ frames.}
+\end{table}
+
+\textbf{End-to-end batch breakdown (Shadow-1000 and Labeled-408).}
+Table~\ref{tab:fpga-res-breakdown} and Figure~\ref{fig:fpga-res-breakdown} break down per-stage end-to-end latency
+(in milliseconds, measured with \texttt{dma.\allowbreak wait()}) for the RTL lane and DPU
+branches. Three observations follow:
+\begin{itemize}
+    \item \textbf{Cortex-A53 bottleneck:} Hardware compute accounts for only
+    $30.6\%$ ($4.82$~ms) of the RTL lane runtime and $4.5\%$ ($3.09$~ms) of the
+    standard DPU runtime, while CPU packing and preprocessing dominate
+    (architectural remedies in Chapter~\ref{ch:conclusion}). RTL batch medians
+    were stable at $15.71$, $15.70$, and $15.74$~ms across $N = 100$, $500$,
+    and $1\,000$ frames on Shadow-1000 ($15.69$~ms on Labeled-408).
+    \item \textbf{DPU fast path:} Replacing floating-point normalization
+    (resize unchanged) and full-mask post-processing on Labeled-408 with a
+    lookup table and band-restricted decoding reduced DPU runtime by $27.0\%$
+    ($69.00 \to 50.39$~ms) while matching standard INT8 inputs and in-band
+    masks ($y \in [450, 599]$) on $408/408$ frames.
+    \item \textbf{Estimated hybrid latency:} Summing the RTL lane branch
+    ($15.69$~ms), the DPU fast path ($50.39$~ms), and PS-side fusion
+    ($10.49$~ms median, p95 $12.73$~ms) per frame yields an estimated hybrid
+    median of $76.67$~ms ($\approx 13.0$~fps; mean $75.61$~ms, p95
+    $78.80$~ms) across separate bitstreams rather than a single-bitstream run.
+\end{itemize}
+Per-stage hardware latencies inside the PL (in clock cycles) are detailed in
+Section~\ref{sec:fpga-impl}, as no on-board cycle counters were instantiated.
+
+\begin{table}[H]
+    \centering
+    \caption{End-to-end stage latency: RTL lane vs.\ DPU (ms).}
+    \label{tab:fpga-res-breakdown}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Pipeline stage} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU std.}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU fast}\\{\scriptsize (Labeled-408)\textsuperscript{*}}\end{tabular} \\
+        \midrule
+        JPEG decode (A53, shared)         & $17.63$ ($27.29$) & (shared)          & $17.02$ ($18.40$) \\
+        CPU packing / preprocessing       & $9.66$ ($10.59$)  & $55.47$ ($57.08$) & $42.84$ ($43.10$) \\
+        Accelerator compute (PL / DPU)    & \textbf{4.82 (5.01)} & \textbf{3.09 (3.30)} & \textbf{3.09 (3.15)} \\
+        CPU post-processing               & $1.27$ ($1.51$)   & $10.73$ ($12.10$) & $4.34$ ($4.41$)   \\
+        \midrule
+        \textbf{Total, excl.\ decode (ms)}\textsuperscript{$\dagger$} & \textbf{15.74 (16.81)} & \textbf{69.33 (71.34)} & \textbf{50.39 (50.66)} \\
+        \textbf{Throughput, excl.\ decode} & \textbf{63.5~fps} & \textbf{14.4~fps} & \textbf{19.8~fps} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}All latencies are in ms: Shadow-1000 reports median (p99); Labeled-408 reports median (p95), where RTL total was $15.69$~ms ($63.7$~fps) and standard DPU was $69.00$~ms ($14.5$~fps). \textsuperscript{$\dagger$}Medians of per-frame sums.}
+\end{table}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/results/res_breakdown.jpg}
+    \caption{Median per-stage latency of the RTL lane and DPU branches.}
+    \label{fig:fpga-res-breakdown}
+\end{figure}
+
+
+% =========== 5.4.5 Power and Energy Efficiency ===========
+\subsection{Power and Energy Efficiency}
+\label{sec:fpga-res-power}
+
+\textbf{Measured SOM power.} Table~\ref{tab:fpga-res-power} and
+Figure~\ref{fig:fpga-res-power} report total SOM
+power (PS, PL, and DDR combined) sampled from the on-board INA260 $5$~V sensor
+in two states: \textit{idle} (bitstream loaded on the PL, no frames streaming)
+and \textit{run} (actively processing frames). Although baseline idle power
+drifted across test sessions ($3.22\text{--}3.61$~W for the RTL overlay),
+within-session comparisons reveal two consistent results: loading the DPU
+overlay adds a constant $1.58$~W idle overhead over \texttt{hough\_loopback}
+in every session, whereas active RTL lane processing adds only
+$0.42\text{--}0.56$~W above idle---drawing $1.67\text{--}2.14$~W less total SOM
+power than the DPU during execution. For reference, the four-thread CPU OpenCV
+baseline on Highway-6 measured $3.92$~W ($100$ samples).
+
+\begin{table}[H]
+    \centering
+    \caption{Measured total SOM power in watts (W).}
+    \label{tab:fpga-res-power}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\centering\arraybackslash}X >{\centering\arraybackslash}X c c}
+        \toprule
+        \textbf{Dataset} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU FSNet}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (idle)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (run)}\end{tabular} \\
+        \midrule
+        Highway-6\textsuperscript{*} & $3.61 \to 4.17$ ($+0.56$) & $5.19 \to 5.84$ ($+0.65$) & $+1.58$ & $+1.67$ \\
+        Shadow-1000 & $3.46 \to 3.91$ ($+0.45$) & $5.04 \to 5.86$ ($+0.82$) & $+1.58$ & $+1.95$ \\
+        Labeled-408 & $3.22 \to 3.65$ ($+0.42$) & $4.80 \to 5.79$ ($+0.99$)\textsuperscript{$\dagger$} & $+1.58$ & $+2.14$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Highway-6 lane row measured continuous PL streaming ($218$~fps; $99/728$ idle/run samples; DPU $60/99$); Shadow-1000 ($200$ samples) and Labeled-408 ($82$ samples) measured full pack + PL + post-processing. \textsuperscript{$\dagger$}Included two DPU calls per frame to verify the fast path.}
+\end{table}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/results/res_power.jpg}
+    \caption{Idle and active SOM power across sessions.}
+    \label{fig:fpga-res-power}
+\end{figure}
+
+\textbf{Calculated energy per frame.} Energy per frame is computed as
+$E = P_{\text{run}} \times t$:
+\begin{itemize}
+    \item \textbf{End-to-end comparison (Shadow-1000, excl.\ JPEG decode):}
+    Within the same session and wait mode, the RTL lane branch consumed
+    $61.5$~mJ per frame ($3.909$~W over $15.74$~ms) versus $406.3$~mJ per
+    frame for the DPU branch ($5.861$~W over $69.33$~ms), a $6.6\times$
+    reduction in energy per frame.
+    \item \textbf{Micro-benchmarks (Highway-6):} One frame of continuous PL
+    streaming consumed $19.1$~mJ ($4.17$~W at $218$~fps), one DPU inference
+    call $18.1$~mJ ($5.84$~W over $3.10$~ms), and one pass of the CPU OpenCV
+    chain $577.6$~mJ ($3.92$~W over $147.24$~ms).
+\end{itemize}
+Because INA260 monitors the $5$~V SOM rail, all figures represent
+\textbf{total SOM energy} rather than isolated accelerator energy.
+
+
+% =========== 5.4.6 Lane Detection Accuracy ===========
+\subsection{Lane Detection Accuracy}
+\label{sec:fpga-res-quality}
+
+\textbf{Metrics.} Ground-truth ego-lane accuracy on Labeled-408 was evaluated
+over $y \in [450, 719]$ using strict ego-lane IoU (frames without a two-sided
+polygon score~$0$), median lane-center lateral error at $y = 560$, and center
+miss rate; raw FSNet masks were evaluated over $y \in [450, 599]$ because the
+$640 \times 320$ FSNet crop stops above row~$600$. Self-reported confidence
+$\kappa$ (Section~\ref{sec:fpga-post}) is distinct from ground-truth accuracy.
+
+\textbf{Labeled-408 ground-truth results.} Table~\ref{tab:fpga-res-quality}
+reports the measured accuracy of the standalone PL + PS branch, DPU-fitted
+lines (\texttt{ai\_lines}), hybrid fusion, and the raw DPU FSNet mask. Over the $350$ frames with ego-lane labels, fusion raised strict IoU from
+$0.299$ (standalone PL) to $0.556$, repairing $118$ frames
+($\text{IoU} < 0.5 \to \ge 0.5$) while degrading~$5$
+(Figure~\ref{fig:fpga-res-fusion}). On the $277$ frames with a labeled lane
+center at $y = 560$, the median center error fell from $147.5$~px to
+$26.7$~px with $0.0\%$ center misses. Over all $408$ frames, fusion raised
+\texttt{both} from $264$ to $360$ and reduced \texttt{lost} from $11$ to~$1$.
+Across daytime and dark splits ($295 / 55$ frames), fusion achieved
+$0.561 / 0.528$ IoU versus $0.295 / 0.325$ for standalone PL; at $y = 700$
+($105$ labeled frames), median center errors were $228.5$, $169.5$, and
+$204.3$~px for PL, AI lines, and fusion, respectively. For four-class
+segmentation, DPU FSNet INT8 achieved $0.7486$ mIoU on Labeled-408 ($0.7572$
+daytime, $0.7041$ dark) and $0.7587$ versus $0.7616$ (FP32) on the $100$-frame
+subset ($0.3$-percentage-point quantization drop).
+
+\begin{table}[H]
+    \centering
+    \caption{Ground-truth ego-lane accuracy on Labeled-408.}
+    \label{tab:fpga-res-quality}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c c c}
+        \toprule
+        \textbf{Method} & \textbf{Polygon} & \textbf{Strict IoU} & \textbf{Err.\ $y{=}560$} & \textbf{Miss} & \textbf{Err.\ $>100$~px} \\
+        \midrule
+        PL + PS post-processing                  & $64.3\%$  & $0.299$ & $147.5$~px & $1.8\%$ & $59.2\%$ \\
+        DPU AI lines only (\texttt{ai\_lines})   & $70.9\%$  & $0.486$ & $24.1$~px  & $7.6\%$ & $31.0\%$ \\
+        \textbf{Hybrid fusion (PL + DPU)}        & \textbf{89.1\%} & \textbf{0.556} & \textbf{26.7~px} & \textbf{0.0\%} & \textbf{29.2\%} \\
+        DPU FSNet pixel mask\textsuperscript{*}  & $100.0\%$ & $0.840$ & $10.0$~px  & $1.4\%$ & $18.4\%$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Evaluated over $y \in [450, 599]$; all line-based methods were evaluated over $y \in [450, 719]$.}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{graphics/results/panel_00339.jpg}
+        {\small (a) Daytime repair (IoU $0.10 \to 0.92$).}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{graphics/results/panel_00367.jpg}
+        {\small (b) Low-light degradation (IoU $0.79 \to 0.00$).}
+    \end{minipage}
+    \caption{Fusion repair and failure examples on Labeled-408.}
+    \label{fig:fpga-res-fusion}
+\end{figure}
+
+\textbf{Unlabeled PL--DPU agreement (Highway-6 and Shadow-1000).} On unlabeled
+sets, the PL polygon was compared against the DPU FSNet ego mask over
+$y \ge 450$ (measuring inter-method agreement rather than ground-truth
+accuracy). On Highway-6, the PL branch reported \texttt{both} on $6/6$ frames
+(confidence $0.88\text{--}0.96$) with a $0.902$ median IoU agreement
+($0.802\text{--}0.930$). On Shadow-1000, the PL branch reported \texttt{both}
+on $64.6\%$ of frames ($15.9\%$ \texttt{left\_only}, $18.4\%$
+\texttt{right\_only}, $1.1\%$ \texttt{lost}), with median PL--DPU IoU agreement
+measuring $0.468$ (normal, $400$ frames), $0.325$ (light shadow, $300$ frames),
+and $0.139$ (heavy shadow/hood, $300$ frames); enabling fusion raised
+\texttt{both} from $646$ to $866$ and reduced \texttt{lost} from $11$ to~$4$.
+
+
+% =========== 5.4.7 Comparison with CPU and DPU Baselines ===========
+\subsection{Comparison with CPU and DPU Baselines}
+\label{sec:fpga-res-compare}
+
+\textbf{CPU baseline.} Runtime ($147.24$~ms, $33.3\times$ slower than PL)
+and SOM energy ($577.6$~mJ) of the Cortex-A53 OpenCV chain were established in
+Sections~\ref{sec:fpga-res-perf}--\ref{sec:fpga-res-power}. Algorithmically,
+the OpenCV chain ran with the GNOME desktop active, voted over the full image
+using non-Otsu Canny, and returned raw \texttt{HoughLines} candidates without
+ego-lane selection, so large-batch accuracy and trade-off comparisons focus on
+the DPU baseline.
+
+\textbf{DPU baseline and hybrid fusion.} Table~\ref{tab:fpga-res-compare}
+consolidates speed, SOM power, energy, and accuracy across all branches:
+\begin{itemize}
+    \item \textbf{DPU FSNet baseline:} FSNet~B2 INT8 on the DPU achieves strong
+    semantic segmentation ($0.7486$ mIoU; $0.8257$ ego-lane class IoU) and the
+    highest ego-lane accuracy ($0.840$ strict IoU, $10.0$~px median error),
+    remaining resilient in dark scenes ($0.844$ day vs.\ $0.821$ dark ego IoU),
+    at the expense of $4.4\times$ higher standard latency ($69.33$ vs.\
+    $15.74$~ms; $3.2\times$ on the $50.39$~ms fast path vs.\ $15.69$~ms RTL),
+    $6.6\times$ higher SOM energy ($406.3$ vs.\ $61.5$~mJ), and $1.58$~W higher
+    idle power.
+    \item \textbf{Standalone PL versus hybrid fusion:} Standalone PL is the
+    fastest and lowest-energy option and matches DPU geometry on open highways
+    ($0.902$ median agreement on Highway-6), but drops to $0.299$ IoU on
+    Labeled-408 ($0.139$ agreement under heavy shadows) because straight-line
+    Hough voting lacks semantic filtering against vehicle, hood, and shadow
+    edges. Late PS fusion (\texttt{tol\_px} $= 40$, updating $276/408$ frames
+    on Labeled-408 and $644/1\,000$ on Shadow-1000 from usable FSNet masks on
+    $330/408$ and $784/1\,000$ frames) corrects false geometric boundaries
+    (Figure~\ref{fig:fpga-res-shadow-fusion}), lifting IoU to $0.556$ with
+    $89.1\%$ polygon coverage and $0.0\%$ center misses. Fusion still trails
+    the raw DPU mask ($0.840$) because PS code projects curved masks back onto
+    two straight lines and rejects $78/408$ masks via its validity gate---both
+    revisited in Chapter~\ref{ch:conclusion}.
+\end{itemize}
+Overall, the hybrid architecture is selected for throughput, energy efficiency,
+and output availability ($89.1\%$ polygons, $0\%$ center misses) rather than
+peak standalone IoU.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.90\textwidth]{graphics/results/sd_00017.jpg}\\[2pt]
+    {\small (a) Before fusion: input (left) and PL purple polygon vs.\ DPU green ego lane (right).}\\[6pt]
+    \includegraphics[width=0.58\textwidth]{graphics/results/overlay_00017.png}\\[2pt]
+    {\small (b) After PS fusion (\texttt{L:ai, R:ai}).}
+    \caption{Heavy-shadow frame before and after PS fusion.}
+    \label{fig:fpga-res-shadow-fusion}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{System-level comparison of evaluated KV260 configurations.}
+    \label{tab:fpga-res-compare}
+    \small
+    \setlength{\tabcolsep}{5pt}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X l r r c r c}
+        \toprule
+        \textbf{Configuration} & \textbf{Dataset} & \textbf{ms} & \textbf{FPS} & \textbf{SOM (W)} & \textbf{mJ} & \textbf{IoU}\textsuperscript{$\ddagger$} \\
+        \midrule
+        \multicolumn{7}{l}{\textit{Micro-benchmarks (core compute only)}} \\
+        CPU OpenCV (4 threads)         & Highway-6   & $147.24$ & $6.8$          & $3.92$                       & $577.6$                       & --- \\
+        PL streaming only              & Highway-6   & $4.42$   & $226.3$        & $4.17$\textsuperscript{$\dagger$} & $19.1$\textsuperscript{$\dagger$} & --- \\
+        \midrule
+        \multicolumn{7}{l}{\textit{End-to-end branches (excluding JPEG decode)}} \\
+        RTL lane (pack + PL + post)    & Shadow-1000 & $15.74$  & $63.5$         & $3.91$                       & $61.5$                        & $0.299$ \\
+        DPU FSNet (standard)           & Shadow-1000 & $69.33$  & $14.4$         & $5.86$                       & $406.3$                       & $0.840$ \\
+        DPU FSNet (fast path)          & Labeled-408 & $50.39$  & $19.8$         & ---\textsuperscript{*}       & ---                           & $0.840$ \\
+        Hybrid (estimated)\textsuperscript{\S} & Labeled-408 & $76.67$  & $\approx 13.0$ & ---                          & ---                           & $0.556$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{$\dagger$}Measured in a separate $218$-fps streaming loop in the same session. \textsuperscript{*}Labeled-408 DPU run ($5.79$~W) invoked the DPU twice per frame. \textsuperscript{$\ddagger$}IoU measured on Labeled-408 for every row; FSNet rows over $y \in [450, 599]$ ($343$ frames), others over $y \in [450, 719]$ ($350$ frames). \textsuperscript{\S}Summed across separate bitstreams; combined SOM power not measured.}
+\end{table}
+
+
+% =========== 5.4.8 Comparison with Related Work ===========
+\subsection{Comparison with Related Work}
+\label{sec:fpga-res-related}
+
+Tables~\ref{tab:fpga-res-related} and~\ref{tab:fpga-res-related-util} compare
+the PL pipeline against four published FPGA designs in normalized pixel time
+($\text{ns/pixel}$) and resource usage; power and Lam's video-level accuracy
+($85.49\%$) are omitted due to incompatible measurement protocols.
+
+\begin{table}[H]
+    \centering
+    \caption{Throughput comparison with prior FPGA designs.}
+    \label{tab:fpga-res-related}
+    \footnotesize
+    \setlength{\tabcolsep}{3.5pt}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X c c c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Work} & \textbf{Device} & \textbf{Stages} & \textbf{Res.} & \textbf{MHz} & \textbf{ms} & \textbf{ns/px} & \textbf{Measurement} \\
+        \midrule
+        Alshemi et al.\ (2022) & ZC706 & Sobel + bin.\ + Hough & $512^2$ & $100$ & $2.62$ & $9.99$ & First pixel to Hough matrix; peaks in MATLAB \\
+        Guo \& Wu (2023) & Cyclone IV E & Improved Canny + Otsu (no Hough) & $512^2$ & $50$ & $1.231$ & $4.70$ & Simulation at $50$~MHz \\
+        D.\ K.\ Lam (2024) & VC707 & Sobel + Hough + inv.\ Hough & $1024^2$ & $250$ & $4.19$ & $4.00$ & Vivado simulation only \\
+        Yun \& Park (2024) & DE1-SoC & Canny + Hough (VHDL) & $1028{\times}720$ & $100$ & $12.53$\textsuperscript{*} & $16.93$ & On-board cycle count at $100$~MHz \\
+        \textbf{This work} & \textbf{KV260} & \textbf{Gray + Sobel + NMS + Otsu + Hys + Hough + Top-16} & \textbf{1280$\times$720} & \textbf{250} & \textbf{4.42} & \textbf{4.79} & \textbf{On-board DMA $\to$ \texttt{DONE}, bit-exact} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Calculated as $3.31 + 9.22$~ms from reported cycle counts.}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Resource comparison with prior FPGA designs.}
+    \label{tab:fpga-res-related-util}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X l r r c r}
+        \toprule
+        \textbf{Work} & \textbf{Device} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM} & \textbf{DSP} \\
+        \midrule
+        Alshemi et al.\ (2022) & ZC706 (Zynq-7000) & $20\,022$ & $9\,439$ & $180$ & $180$ \\
+        Guo \& Wu (2023) & Cyclone IV E & $3\,303$\textsuperscript{*} & --- & $261$~KB & --- \\
+        D.\ K.\ Lam (2024) & Virtex-7 VC707 & $2\,483$ & $3\,222$ & $36$ & $1$ \\
+        Yun \& Park (2024) & DE1-SoC (Cyclone V) & (gate count) & --- & --- & --- \\
+        \textbf{This work} & \textbf{KV260 (XCK26)} & \textbf{9\,966} (IP: $6\,119$) & \textbf{12\,171} (IP: $6\,518$) & \textbf{76} (IP: $74$) & \textbf{97} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Reported as ``Used Slices'' on Altera Cyclone~IV.}
+\end{table}
+
+Among the listed designs, this work is the only one measured on-board across
+the complete RGB-to-Top-16 chain including AXI DMA transfer, achieving
+$4.79$~ns/pixel at $1280 \times 720$---comparable to Lam~(2024) ($4.00$~ns/pixel)
+and Guo \& Wu~(2023) ($4.70$~ns/pixel, edge detection only), both reported from
+simulation.
+
+
+% =========== 5.4.9 Summary ===========
+\subsection{Summary}
+\label{sec:fpga-res-summary}
+
+At $250$~MHz on the Kria KV260 (WNS $+0.089$~ns, $52.78\%$ BRAM, $7.77\%$ DSP),
+\texttt{hough\_\allowbreak loopback} achieved bit-exact golden agreement across
+$37/37$ milestone checks and $1\,408$ batch frames with zero overruns. Pure PL
+execution reached $4.42$~ms ($226.3$~fps, $33.3\times$ faster than CPU OpenCV),
+while end-to-end RTL processing ($15.74$~ms, $61.5$~mJ) ran $4.4\times$ faster
+at $6.6\times$ lower SOM energy than DPU FSNet ($69.33$~ms, $406.3$~mJ). Late
+fusion raised Labeled-408 IoU from $0.299$ to $0.556$ ($0\%$ center misses,
+vs.\ $0.840$ raw FSNet); limitations and future work follow in
+Chapter~\ref{ch:conclusion}.

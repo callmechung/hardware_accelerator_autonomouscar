@@ -1,14 +1,1020 @@
-\chapter{System Implementation}
+\chapter{System Implementation, Experiments, and Evaluation}
 \label{ch:implementation}
 
-\section{Development Environment and Tooling}
-\label{sec:dev_env}
-% [TODO: Describe programming languages, frameworks, libraries, and hardware setup.]
+This chapter presents the Phase 1 system implementation and its experimental results. Section~\ref{sec:implementation_environment} describes the implementation environment and the artifacts exchanged between subsystems. Next, Section~\ref{sec:ai_implementation} covers the AI subsystem from implementation (data preparation, training, quantization, and KV260 deployment) to evaluation, including accuracy, latency, power, comparisons with related works, and objective assessment. Sections 4.3 and 4.4 cover the FPGA and control subsystems. All numbers in this chapter are recomputed from actual runs stored in our repository, while unmet Phase 1 targets are explicitly listed in Section~\ref{sec:phase1_assessment}.
 
-\section{Module Implementation Details}
-\label{sec:module_impl}
-% [TODO: Document core workflows, pseudocode, configuration snippets, and UI/CLI views.]
+\section{Implementation and Experimental Environment}
+\label{sec:implementation_environment}
 
-\section{Integration and Deployment}
-\label{sec:integration_deploy}
-% [TODO: Explain how modules are containerized, tested, and integrated end-to-end.]
+Table~\ref{tab:tab4_1} lists the hardware and software used at each step. Training runs on a cloud GPU, quantization and verification run on a PC, and final measurements run on the Kria KV260 board.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Implementation and measurement environment for the AI subsystem.}
+  \label{tab:tab4_1}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{9.7cm}@{}}
+    \toprule
+    \textbf{Step} & \textbf{Hardware and Software} \\
+    \midrule
+    Training & Google Colab with an NVIDIA L4 GPU, PyTorch, and FP16 mixed precision \\
+    INT8 quantization and verification & PC CPU, ONNX Runtime for the FP32 model, and NumPy for the INT8 reference model \\
+    DPU compilation & Vitis AI 2.5 (Docker), Vitis AI quantizer, and compiler for DPUCZDX8G (B4096 configuration) \\
+    On-board execution & Kria KV260, Kria-PYNQ v3.0, and DPU-PYNQ 2.5 overlay, with Python pre-processing and post-processing running sequentially on Cortex-A53 \\
+    Power measurement & INA260 sensor on the SOM power rail, read through the Linux hwmon interface \\
+    FPGA design and simulation & Verilog top-level wrappers with SystemVerilog submodules, assembled as module references into one Vivado~2025.1 block design; simulation with xsim and Verilator, and NumPy golden models \\
+    FPGA on-board execution & Python software running on the Cortex-A53 under Kria-PYNQ (Ubuntu), reading Hough peaks via PYNQ memory-mapped I/O, with the entire PL in a single clock domain at 250 MHz \\
+    Control design and simulation & Python 3 in Jupyter notebooks, with NumPy, SciPy (\texttt{least\_squares}), and Matplotlib \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{AI Subsystem Implementation and Evaluation}
+\label{sec:ai_implementation}
+
+\subsection{Data Preparation}
+\label{sec:data_preparation}
+
+The dataset comes from 1280 $\times$ 720 BDD100K images with two label sources. First, the full-label set contains 2,826 images with both road and drivable-lane masks, which produce all four classes using the rules in Section~\ref{sec:data_label_block}. Second, shards from the 100K set only include drivable-lane masks. In these images, pixels outside the ego and adjacent lanes receive label 254, meaning non-road or non-ego road with an unknown exact class. Whenever a shard image also exists in the full-label set, the full label is used instead.
+
+To prepare model inputs, all images are cropped to (0, 0, 1280, 600) to remove the vehicle hood and resized to 640 $\times$ 320. Images use bilinear interpolation, while labels use nearest-neighbor interpolation. To prevent data leakage, the test set is split by video, so any shard image from a test or validation video is removed. All data is pre-built once into 8-bit arrays and shared across training runs. Table~\ref{tab:tab4_2} summarizes the three dataset splits.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Dataset splits for the AI subsystem.}
+  \label{tab:tab4_2}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{8.0cm}@{}}
+    \toprule
+    \textbf{Split} & \textbf{Images} & \textbf{Notes} \\
+    \midrule
+    FSNet B2 training & 32,376 & 2,826 full-label images (8.7\%), with label 254 covering about 76.4\% of pixels as estimated by the training script \\
+    INT8 calibration & 200 & Reference model only, sampled from the training set and stratified by brightness and road ratio (3$\times$3 groups). The DPU uses a separate 30-image list (Section~\ref{sec:post_quantization}) \\
+    Test & 408 & Full labels, including 351 daytime images and 57 dark images (mean grayscale value below 80) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{FSNet B2 Training}
+\label{sec:fsnet_training}
+
+FSNet B2 follows the design in Section~3.2, with 1.32 million parameters and 0.7248 GMAC at 640 $\times$ 320 input. The model is trained from random initialization using knowledge distillation from a SegFormer MiT-B2 teacher. This teacher is pre-trained on the 2,826 full-label images, kept frozen, and run directly on each augmented batch. Table~\ref{tab:tab4_3} summarizes the training setup, and no hyperparameters are tuned on the test set.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Training configuration for FSNet B2.}
+  \label{tab:tab4_3}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}p{10.0cm}@{}}
+    \toprule
+    \textbf{Component} & \textbf{Setting} \\
+    \midrule
+    Optimizer & AdamW, learning rate ${10}^{-3}$, and weight decay 0.01 applied only to convolution weights \\
+    LR schedule & Linear warmup during the first epoch, then cosine decay to 1\% of the initial rate \\
+    Batch size and epochs & 32 images, 60 epochs, and FP16 mixed precision \\
+    Loss function & Cross-entropy (label smoothing 0.05, using $-\log (p_0+p_1)$ for label 254) + $0.5\cdot \text{Dice}+1.0\cdot \text{KD}$ ($T=2$) \\
+    Weight EMA & Decay factor 0.999, with the EMA weights saved and evaluated \\
+    Data augmentation & Horizontal flip, scaling (0.6--1.2), aspect ratio jitter ($\pm$10\%), rotation ($\pm$5$^\circ$), color balance, saturation, gamma, blur, Gaussian noise, and two-box Cutout \\
+    Runs & Three seeds (0, 1, and 2), taking about 425 s per epoch (about 7 hours per seed) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Listing~\ref{lst:lst4_1} shows the segmentation and distillation losses, which differ from standard segmentation training because they handle label 254.
+
+\begin{lstlisting}[float=htbp, caption={Segmentation loss and knowledge distillation loss.}, label={lst:lst4_1}]
+def seg_loss(o, y):                          # o: logits (N, 4, H, W), y: labels
+    m254 = (y == 254)
+    yy = torch.where(m254, torch.full_like(y, 255), y)   # CE and Dice ignore 254
+    l = F.cross_entropy(o, yy, ignore_index=255, reduction="sum",
+                        label_smoothing=0.05)
+    # label 254: -log(p0 + p1), i.e. only lane classes are penalised
+    l = l + (torch.logsumexp(o, 1) - torch.logsumexp(o[:, :2], 1))[m254].sum()
+    return l / ((yy != 255) | m254).sum().clamp(min=1) + 0.5 * dice(o, yy)
+
+def kd_loss(o, t, y, T=2.0):                 # t: logits of the frozen teacher
+    v = (y != 255).unsqueeze(1).float()      # pixels with label 254 are kept
+    kl = F.kl_div(F.log_softmax(o / T, 1), F.softmax(t / T, 1),
+                  reduction="none").sum(1, keepdim=True)
+    return T * T * (kl * v).sum() / v.sum().clamp(min=1)
+\end{lstlisting}
+
+In seg\_loss, pixels with label 254 are remapped to 255 so that cross-entropy and Dice ignore them. Then, the term $\log \sum e^{o_k}-\log (e^{o_0}+e^{o_1})=-\log (p_0+p_1)$ is added. Therefore, the network is penalized only when it assigns probability to the ego or adjacent lane, while choosing between class 0 and class 1 carries no penalty. In contrast, kd\_loss keeps label-254 pixels because the teacher provides soft labels where ground truth is missing, and the $T^2$ factor keeps the gradient scale steady when $T$ changes.
+
+\subsection{INT8 Quantization and Handoff Package}
+\label{sec:int8_handoff}
+
+For deployment, BatchNorm layers in the seed-0 FP32 model are folded into convolutions, and the model is exported to ONNX. Post-training quantization then runs directly on the ONNX graph in three steps. First, tensors linked by ReLU, MaxPool, nearest-neighbor upsampling, and concatenation are grouped to share one scale, so hardware concatenation requires no rescaling. Second, 200 calibration images pass through the FP32 model, and each group's scale is computed from the 99.99th percentile of absolute values. Third, weights use per-output-channel symmetric quantization, biases remain in INT32, and post-convolution rescaling uses an integer multiplier $M_0$ and a right shift $s$:
+\begin{equation}
+  y=\text{clip}((\text{acc}\cdot M_0+2^{s-1})\gg s,\, y_{\min},\, 127),\qquad m=\frac{s_xs_w}{s_y}\approx M_0\cdot 2^{-s}
+  \label{eq:eq4_1}
+\end{equation}
+Here, $\text{acc}$ is the INT32 accumulator (including bias), while $s_x$, $s_w$, and $s_y$ are the input, weight, and output scales. The shift count is $s$, and $y_{\min}$ equals 0 with ReLU or $-127$ without ReLU. Round-half-up is used to match the hardware behavior.
+
+Listing~\ref{lst:lst4_2} implements the integer parameter calculation and rescaling in Equation~\eqref{eq:eq4_1} for one convolutional layer. This code also acts as the exact specification that the hardware must follow to match the reference model bit-for-bit.
+
+\begin{lstlisting}[float=htbp, caption={Weight quantization, bias quantization, and rescaling for one convolutional layer.}, label={lst:lst4_2}]
+# one convolution: W, B = FP32 weights and bias (BatchNorm folded)
+# s_x, s_y = scales of the input and output tensors
+s_w = np.abs(W).reshape(W.shape[0], -1).max(1) / 127.0   # per output channel
+Wq  = np.clip(np.floor(W / s_w[:, None, None, None] + 0.5), -127, 127)
+Bq  = np.floor(B / (s_x * s_w) + 0.5)                     # INT32 bias
+m   = s_x * s_w / s_y
+sh  = 30 - np.floor(np.log2(m))                           # shift
+M0  = np.floor(m * 2.0 ** sh + 0.5)                       # integer multiplier
+
+def requant(acc, M0, sh, relu):                           # acc: INT32 + bias
+    y = (acc * M0 + (1 << (sh - 1))) >> sh                # round half up
+    return np.clip(y, 0 if relu else -127, 127)
+\end{lstlisting}
+
+The shift count keeps $M_0$ in $[2^{30},2^{31})$ to use all 31 bits of the multiplier. Furthermore, all rounding uses floor(x + 0.5) instead of NumPy's default round-to-even, so software and hardware match on exact half-way values. For clarity, overflow handling when $M_0$ rounds up past the range is omitted from the listing.
+
+To verify correctness, the INT8 model is implemented in two independent ways. One is a simulator that sums $k\times k$ slices, and the other is a reference model using sliding windows with matrix multiplication. Across 6 golden images, every layer output matches identically, with 0 mismatches across 27,340,800 values. On real inputs, the largest absolute accumulator value across all 17 convolutions is 210,240, which needs 19 signed bits and fits safely inside a 32-bit register. Finally, the handoff package combines the BN-folded FP32 ONNX model, INT8 weights and scales, the INT8 reference model, per-layer golden tensors, the pre-processing specification, and file checksums. This package serves as the sole input to the FPGA subsystem.
+
+\subsection{Deployment on Kria KV260}
+\label{sec:deployment_kv260}
+
+In Phase 1, the custom CNN IP is not yet complete, so FSNet B2 runs on the Xilinx DPU as a baseline. Figure~\ref{fig:fig4_1} shows the deployment workflow from the training machine to the board.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_1_deployment_flow.png}
+  \caption[Workflow for deploying FSNet B2 to the Kria KV260]{Workflow for deploying FSNet B2 from the training machine to the Kria KV260.}
+  \label{fig:fig4_1}
+\end{figure}
+
+On the PC, the network is rebuilt using weights from the handoff ONNX model, and its outputs are verified to match ONNX Runtime. Next, the Vitis AI quantizer calibrates the model on 30 BDD100K images, and the compiler builds it for the DPUCZDX8G in the B4096 configuration. Because Vitis AI uses power-of-two scales instead of the per-channel scales in the handoff package, DPU outputs do not match the reference model bit-for-bit and are compared using IoU instead.
+
+On the board, each frame passes through three stages. First, pre-processing on the Cortex-A53 crops the frame, resizes it to 640 $\times$ 320 using the same bilinear filter as in training, and quantizes it to the DPU input fixed-point scale. Second, the DPU runs inference to produce 4 $\times$ 40 $\times$ 80 logits. Third, post-processing on the A53 upsamples the logits to 320 $\times$ 640 and applies argmax to output the four-class mask. Alongside this standard path, we built a fast path. Since normalization and quantization depend only on pixel value and color channel, they are replaced by a precomputed 3 $\times$ 256 lookup table (LUT). In addition, post-processing computes only the lane-band rows needed by the controller. Across all 408 test images, the fast path produces the exact same INT8 inputs and mask rows as the standard path (408/408).
+
+Listing~\ref{lst:lst4_3} shows the core of this fast path.
+
+\begin{lstlisting}[float=htbp, caption={Input normalization and quantization using a lookup table (abbreviated).}, label={lst:lst4_3}]
+# built once, after the DPU model is loaded, in_fp = fix point of the DPU input
+v = np.arange(256, dtype=np.float32)
+lut = np.empty((1, 256, 3), np.int8)
+for c in range(3):
+    x = (v - MEAN[c]) / STD[c]                            # ImageNet normalisation
+    lut[0, :, c] = np.clip(np.round(x * 2.0 ** in_fp), -128, 127)
+
+# every frame
+small = resize_bilinear(frame[:600], (640, 320))         # same filter as training
+q = cv2.LUT(small, lut)                                  # one look-up per value
+\end{lstlisting}
+
+With this table, each frame requires only one table lookup per value instead of floating-point subtraction, division, multiplication, and rounding. Meanwhile, image resizing keeps the exact training filter, so the INT8 input stays unchanged.
+
+For on-board evaluation, the 408 test images are exported with their labels. These labels are rebuilt using the exact training rules and checked pixel-by-pixel against the training data before copying to the board. During evaluation, the board processes one image at a time, saves each mask to a file, records per-stage latency, and reads power periodically. Before board testing, the PC reference runtime was verified. Its pre-processed tensors matched the training data on all 83,558,400 pixels across the 408 images, and its INT8 logits matched the handoff package bit-for-bit on 20 images.
+
+\subsection{Evaluation Setup}
+\label{sec:evaluation_setup}
+
+All results are evaluated on the 408 test images. For each class $k$, IoU is calculated from the confusion matrix accumulated across all pixels in the test set, while labels 254 and 255 are excluded:
+\begin{equation}
+  {\text{IoU}}_k=\frac{{\text{TP}}_k}{{\text{TP}}_k+{\text{FP}}_k+{\text{FN}}_k}
+  \label{eq:eq4_2}
+\end{equation}
+Three derived metrics are also reported. First, road IoU merges classes 1 to 3 into a single ``road'' class and compares it against class 0. Second, false road rate is the ratio of non-road pixels predicted as road, computed as $\text{FP}/(\text{FP}+\text{TN})$ on this merged class, which is the most dangerous error for the vehicle. Third, drivable area IoU merges the ego lane and adjacent lane to compare with the related works in Section~\ref{sec:related_work}. For controller outputs, we also measure per-frame ego-lane IoU in rows 450 to 599 of the 1280 $\times$ 720 frame and lane center error at row 560, defined as the pixel distance between the predicted and ground-truth lane centers.
+
+For consistency during development, PC FP32 and INT8 results are scored on a 320 $\times$ 160 grid by downsampling 640 $\times$ 320 predictions with nearest-neighbor interpolation, which allows direct comparison with 320 $\times$ 160 models. On-board results are scored on a 640 $\times$ 320 grid, and for seed 0 the two grids differ by at most 0.0015 IoU. Each configuration is trained across multiple seeds and reported as mean $\pm$ sample standard deviation. Configurations are compared using Welch's t-test with a pre-set threshold of $t\geq 3$, while quantization and on-board evaluation use seed 0 only. Because the test set was also used during configuration selection, the reported results may be slightly optimistic since an independent test set is not yet available.
+
+\subsection{FP32 Model Accuracy Results}
+\label{sec:fp32_results}
+
+Table~\ref{tab:tab4_4} reports the IoU of FSNet B2 across three seeds. All three runs give very close results, with the largest standard deviation being 0.0069 on the adjacent lane class.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU of FSNet B2 (FP32) on 408 test images, 320 $\times$ 160 grid, final epoch.}
+  \label{tab:tab4_4}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.5cm} >{\raggedright\arraybackslash}p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} p{1.9cm} @{}}
+    \toprule
+    \textbf{Seed} & \textbf{Non-road} & \textbf{Non-ego Road} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Road IoU} & \textbf{False Road Rate} \\
+    \midrule
+    0 & 0.9674 & 0.5298 & 0.8266 & 0.6781 & 0.8995 & 0.0117 \\
+    1 & 0.9678 & 0.5292 & 0.8277 & 0.6850 & 0.9008 & 0.0121 \\
+    2 & 0.9677 & 0.5245 & 0.8252 & 0.6712 & 0.9007 & 0.0121 \\
+    \textbf{Mean $\pm$ SD} & \textbf{0.9676 $\pm$ 0.0002} & \textbf{0.5278 $\pm$ 0.0029} & \textbf{0.8265 $\pm$ 0.0013} & \textbf{0.6781 $\pm$ 0.0069} & \textbf{0.9003 $\pm$ 0.0007} & \textbf{0.0120 $\pm$ 0.0003} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_2_training_curves.png}
+  \caption[Training curves of FSNet B2: (a) loss, (b) road IoU, (c) ego-lane IoU]{Training curves of FSNet B2 across three seeds: (a) loss, (b) road IoU, and (c) ego-lane IoU on the test set. Open circles show the ego-lane IoU on 408 full-label training images (seed 0).}
+  \label{fig:fig4_2}
+\end{figure}
+
+Figure~\ref{fig:fig4_2} shows that the three seeds converge almost identically, and test IoU stays nearly flat from around epoch 40. Meanwhile, the train--test gap on the ego lane grows gradually and reaches 0.047, 0.039, and 0.053 at epoch 60 across the three seeds, compared to 0.118 for the teacher. Although the model shows mild overfitting, test IoU does not decrease, so selecting the final epoch is reasonable.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.45\textwidth]{graphics/AI_figure/figures/fig4_3_confusion_matrix.png}
+  \caption{Row-normalized confusion matrix (\%) of FSNet B2, seed 0.}
+  \label{fig:fig4_3}
+\end{figure}
+
+As shown in Figure~\ref{fig:fig4_3}, the non-ego road class is the weakest, with 20.2\% of its pixels predicted as non-road. This class includes shoulders, parking areas, and turn-offs with unclear boundaries, and most training images assign label 254 to it. Between the two lanes, 4.1\% of ego-lane pixels are predicted as adjacent lane, while 9.1\% of adjacent-lane pixels are predicted as ego lane, showing that the model slightly expands the ego lane into the neighboring lane. From a safety standpoint, only 1.2\% of non-road pixels are misclassified as road.
+
+\subsection{Impact of Data, Resolution, and Knowledge Distillation}
+\label{sec:impact_data_kd}
+
+Table~\ref{tab:tab4_5} compares the configurations trained during development on the 320 $\times$ 160 grid across the same 408 test images. Here, ``pilot'' denotes the 2,826 full-label images, and each shard adds about 7,400 images with lane labels only.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU across development configurations (mean $\pm$ SD, where \textit{n} is the number of seeds).}
+  \label{tab:tab4_5}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{0.5cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.7cm} @{}}
+    \toprule
+    \textbf{Configuration} & \textbf{n} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Non-ego Road} & \textbf{Road IoU} \\
+    \midrule
+    FSNet-M 320$\times$160, pilot & 5 & 0.7517 $\pm$ 0.0061 & 0.5362 $\pm$ 0.0068 & 0.4417 $\pm$ 0.0029 & 0.8707 $\pm$ 0.0014 \\
+    FSNet-M 320$\times$160, + 1 shard & 5 & 0.7824 $\pm$ 0.0018 & 0.5968 $\pm$ 0.0066 & 0.4719 $\pm$ 0.0018 & 0.8730 $\pm$ 0.0010 \\
+    FSNet-M 320$\times$160, + 4 shards & 3 & 0.8032 $\pm$ 0.0028 & 0.6244 $\pm$ 0.0038 & 0.4562 $\pm$ 0.0036 & 0.8700 $\pm$ 0.0004 \\
+    FSNet B2 640$\times$320, pilot & 2 & 0.7795 $\pm$ 0.0007 & 0.5831 $\pm$ 0.0025 & 0.4489 $\pm$ 0.0018 & 0.8734 $\pm$ 0.0007 \\
+    FSNet B2 640$\times$320, + 1 shard & 1 & 0.8151 & 0.6553 & 0.4854 & 0.8798 \\
+    FSNet B2 640$\times$320, + 1 shard, KD & 3 & 0.8100 $\pm$ 0.0041 & 0.6484 $\pm$ 0.0066 & 0.5045 $\pm$ 0.0021 & 0.8927 $\pm$ 0.0017 \\
+    FSNet B2 640$\times$320, + 4 shards, KD & 3 & 0.8265 $\pm$ 0.0013 & 0.6781 $\pm$ 0.0069 & 0.5278 $\pm$ 0.0029 & 0.9003 $\pm$ 0.0007 \\
+    Teacher MiT-B2 640$\times$320, pilot & 1 & 0.8146 & 0.6619 & 0.5402 & 0.9091 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Three findings stand out from Table~\ref{tab:tab4_5}. First, adding lane-only data improves ego-lane IoU at both resolutions (from 0.7517 to 0.7824 and 0.8032 at 320 $\times$ 160). However, at 320 $\times$ 160, road IoU stays around 0.87 and non-ego road drops with 4 shards because most shard pixels have label 254. Second, moving to 640 $\times$ 320 with FSNet B2 and knowledge distillation boosts both road IoU (0.8700 to 0.8927) and non-ego road IoU (0.4562 to 0.5045). Third, the last two distilled models differ only in shard count (1 versus 4). Welch's t-test confirms that the 4-shard B2 model improves ego lane (+0.0165, \textit{t} = 6.6), adjacent lane (+0.0297, \textit{t} = 5.4), non-ego road (+0.0233, \textit{t} = 11.1), and road IoU (+0.0076, \textit{t} = 7.1), while the false road rate drops by 0.0009 (\textit{t} = $-$2.9), which is below the threshold.
+
+Compared to the teacher, FSNet B2 performs better on the ego lane (0.8265 vs.~0.8146) and adjacent lane (0.6781 vs.~0.6619), but scores lower on non-ego road (0.5278 vs.~0.5402) and road IoU (0.9003 vs.~0.9091). This likely occurs because the teacher only trained on the pilot set, while the student saw about 29,500 extra lane-labeled images. Finally, aside from the last pair, other rows change multiple factors together and some use only one or two seeds, so individual factor effects cannot be isolated completely.
+
+\subsection{Post-Quantization and On-Board Accuracy}
+\label{sec:post_quantization}
+
+Table~\ref{tab:tab4_6} and Figure~\ref{fig:fig4_4}a compare the FP32 model, our INT8 reference model, and the INT8 model running on the KV260 DPU for seed 0.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{IoU of seed 0 before and after quantization on 408 test images.}
+  \label{tab:tab4_6}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{1.8cm} @{}}
+    \toprule
+    \textbf{Model} & \textbf{Non-road} & \textbf{Non-ego Road} & \textbf{Ego Lane} & \textbf{Adjacent Lane} & \textbf{Road IoU} \\
+    \midrule
+    FP32, ONNX (PC) & 0.9674 & 0.5298 & 0.8266 & 0.6781 & 0.8995 \\
+    INT8 reference (PC) & 0.9671 & 0.5273 & 0.8223 & 0.6702 & 0.8985 \\
+    INT8 on DPU (KV260) & 0.9674 & 0.5278 & 0.8257 & 0.6734 & 0.8999 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Compared to FP32, the largest accuracy drop occurs on the adjacent lane class, at 0.0079 for the reference model and 0.0047 for the DPU. Meanwhile, road IoU drops by at most 0.001, and the INT8 reference mask matches the FP32 mask on 99.27\% of all pixels. Using 99.99th-percentile calibration also outperforms max-value calibration across all three road classes, such as 0.6702 versus 0.6672 on the adjacent lane. The DPU scores slightly higher than the reference model because it uses a different quantizer and calibration set, so they represent two separate quantization options rather than one being more accurate by design. However, the DPU was calibrated on only 30 images, and two of them also belong to the 408 test images. On the remaining 406 images, the DPU IoU differs by less than 0.001 from Table~\ref{tab:tab4_6} in every class, so this overlap has little effect on the results. Phase 2 will repeat the DPU calibration with the 200 training images of the reference model.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.90\textwidth]{graphics/AI_figure/figures/fig4_4_int8_dpu_iou.png}
+  \caption[(a) Per-class IoU of FP32, INT8 reference, and INT8 on the DPU. (b) DPU accuracy on daytime and dark images]{(a) Per-class IoU of FP32, the INT8 reference, and INT8 on the DPU. (b) DPU accuracy split between daytime and dark images.}
+  \label{fig:fig4_4}
+\end{figure}
+
+Looking at lighting conditions in Figure~\ref{fig:fig4_4}b, DPU mIoU on the 57 dark images drops from 0.7572 to 0.7041. Even so, ego-lane IoU stays almost unchanged at 0.8248 compared to 0.8259 in daytime. Most of the drop comes from the non-ego road class (0.5549 down to 0.3997), which pulls road IoU down from 0.9134 to 0.8260.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=1.00\textwidth]{graphics/AI_figure/figures/fig4_5_ego_iou_histogram.png}
+  \caption[Per-frame ego-lane IoU distribution on the KV260]{Per-frame ego-lane IoU distribution on the KV260 (rows 450--599 of the 1280 $\times$ 720 frame, 343 frames with an ego lane in the label).}
+  \label{fig:fig4_5}
+\end{figure}
+
+To evaluate what the controller actually receives, Figure~\ref{fig:fig4_5} shows per-frame accuracy. Across the 343 frames with an ego lane in the label, median IoU is 0.929 and 61.8\% of frames reach 0.9 or higher. On the other hand, 27 frames (7.9\%) score below 0.5, and 2.9\% score below 0.2. Thus, the mean IoU of 0.840 is pulled down by a small group of severe failures rather than uniformly weak predictions. At row 560 across 277 labeled frames, lane center error has a median of 10.0 pixels (on a 1280-pixel-wide frame) and a mean of 50.1 pixels, while 18.4\% of frames deviate by more than 100 pixels or fail to find a center.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.65\textwidth]{graphics/AI_figure/figures/fig4_6_qualitative_results.png}
+  \caption[KV260 DPU outputs on five test images]{KV260 DPU outputs on five test images. The numbers above the right column give the IoU of each image for the classes present in the label.}
+  \label{fig:fig4_6}
+\end{figure}
+
+Figure~\ref{fig:fig4_6} illustrates five representative test cases. In (a) and (c), even under strong backlight, all four classes are separated cleanly with IoU values of 0.90 or higher. In (b), a wide road shoulder is only partially segmented (non-ego road IoU of 0.27), which matches the weakness seen in Figure~\ref{fig:fig4_3}. In the nighttime frame (d), the ego lane still reaches 0.84, though the model predicts an extra adjacent-lane region not present in the label. Finally, in (e), the label contains no lane classes, yet the model predicts reasonable ego and adjacent lanes. Frames like this lower IoU despite usable outputs, showing a limitation of BDD100K ground-truth labels.
+
+\subsection{On-Board Latency and Power Consumption}
+\label{sec:latency_power}
+
+Table~\ref{tab:tab4_7} reports the median per-stage latency across 408 frames on the KV260. JPEG decoding (17.2 ms) is excluded because live camera frames do not require decoding.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Per-stage latency of the AI pipeline on KV260 (ms, 408 frames).}
+  \label{tab:tab4_7}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{1.4cm} >{\raggedright\arraybackslash}p{3.8cm}@{}}
+    \toprule
+    \textbf{Stage} & \textbf{Engine} & \textbf{Median} & \textbf{p95} & \textbf{Notes} \\
+    \midrule
+    Pre-processing (standard path) & A53 & 55.29 & 55.69 &  \\
+    Pre-processing (fast LUT path) & A53 & 42.84 & 43.10 & Identical INT8 input (408/408) \\
+    FSNet B2 inference & DPU & 3.09 & 3.15 &  \\
+    Full-mask post-processing & A53 & 10.60 & 10.74 &  \\
+    Lane-band post-processing & A53 & 4.34 & 4.41 & Identical output (408/408) \\
+    Total (standard path) &  & 69.00 & 69.44 & $\approx$ 14.5 FPS \\
+    Total (fast path) &  & 50.39 & 50.66 & $\approx$ 19.8 FPS \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The DPU runs the entire FSNet B2 network in 3.09 ms, which is only about 6\% of the fast-path frame time. The remaining time is spent on Python pre-processing and post-processing on a single Cortex-A53 core. Specifically, fast-path pre-processing alone (42.84 ms) takes about 14 times longer than DPU inference. Note that the totals in Table~\ref{tab:tab4_7} sum the medians of sequential stages rather than pipelined end-to-end runs. Once the stages overlap as designed in Section~\ref{sec:execution_flow}, overall throughput will be set by the slowest stage.
+
+For power consumption, average SOM power is 4.80 W when the DPU is idle and 5.79 W during execution, ranging from 5.42 W to 6.31 W. Because each frame invoked the DPU twice during this benchmark to verify the fast path, the measured active power may be slightly higher than in normal use.
+
+\subsection{Comparison with Related Work}
+\label{sec:comparison_related}
+
+Table~\ref{tab:tab4_8} compares FSNet B2 against the three related works from Section~\ref{sec:related_work}. For our system, we report the three-seed mean FP32 drivable area IoU (merging ego and adjacent lanes), which matches the metrics of prior studies most closely.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Comparison with related works.}
+  \label{tab:tab4_8}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.7cm} >{\raggedright\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}p{1.5cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}p{1.3cm} >{\raggedright\arraybackslash}p{1.8cm}@{}}
+    \toprule
+    \textbf{Study} & \textbf{Hardware} & \textbf{Input Size} & \textbf{Drivable Area} & \textbf{Speed} & \textbf{Power} & \textbf{Parameters} \\
+    \midrule
+    YOLOP & TITAN Xp and Jetson TX2 GPUs & 640$\times$384 & 91.5\% mIoU (BDD100K val) & 41 FPS and 23 FPS & -- & 7.9M \\
+    HybridNets & V100 GPU & 640$\times$384 & 90.5\% mIoU (BDD100K val) & 37 ms (FP16, batch 1) & -- & 12.83M \\
+    Tatar and Bayar & KV260, DPU & 512$\times$320 & 83.78\% FP32 and 82.65\% INT8 (QAT) & 22.15 FPS & 7.19 W & -- \\
+    FSNet B2 (ours) & KV260, DPU B4096 + A53 & 640$\times$320 & 0.870 $\pm$ 0.003 IoU, 0.921 $\pm$ 0.002 2-class mIoU (408 images) & 3.09 ms DPU, 50.4--69.0 ms total & 5.79 W (SOM) & 1.32M \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+This comparison serves only as a reference because of four methodological differences. First, the test sets differ, with 10,000 BDD100K validation images versus our 408 video-split test images. Second, class definitions differ, since YOLOP merges drivable areas into one class against background while we separate ego and adjacent lanes. Third, our system crops the bottom 120 rows of each frame. Finally, power measurement scopes may vary across studies.
+
+Even so, FSNet B2 shows clear hardware advantages. It has only 1.32 million parameters, which is about 9.8 times fewer than HybridNets and 6 times fewer than YOLOP, and DPU inference takes just 3.09 ms per frame. Moreover, separating the ego and adjacent lanes directly supports lane following and lane changes, while the INT8 path is verified bit-for-bit from pre-processing to logits. Active SOM power (5.79 W) is also lower than the 7.19 W reported by Tatar and Bayar, although measurement boundaries may differ. On the other hand, drivable area accuracy remains lower than YOLOP and HybridNets, and full-pipeline speed (about 19.8 FPS on the fast path) is slower than Tatar and Bayar's 22.15 FPS because of Python pre-processing on the A53.
+
+\subsection{Phase 1 Objective Assessment}
+\label{sec:phase1_assessment}
+
+Table~\ref{tab:tab4_9} compares our Phase 1 outcomes against the objectives defined in Chapters 1 and 3. Because several objectives are only partially achieved or remain open in Phase 1, they are clearly documented and scheduled for Phase 2.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Assessment of Phase 1 objectives for the AI subsystem.}
+  \label{tab:tab4_9}
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}p{5.8cm} >{\raggedright\arraybackslash}p{3.8cm}@{}}
+    \toprule
+    \textbf{Objective} & \textbf{Result} & \textbf{Status} \\
+    \midrule
+    Road IoU \textgreater{} 0.9 without overfitting & FP32: 0.9003 $\pm$ 0.0007, INT8 reference: 0.8985, and DPU: 0.8999. Ego-lane train--test gap is 0.039--0.053 with no test IoU drop & Met in FP32 (near threshold). Quantized models sit within 0.0015 below threshold \\
+    Fewer parameters and operations than baselines & 1.32M parameters and 0.7248 GMAC, compared to 12.83M for HybridNets and 7.9M for YOLOP & Met \\
+    30 FPS on KV260 & 69.0 ms (14.5 FPS) standard and 50.4 ms (19.8 FPS) fast path, while DPU alone takes 3.09 ms & Not met due to A53 software bottleneck \\
+    Run on custom CNN IP & Currently running on the DPU baseline, while the handoff package and bit-exact reference model are ready & Not yet implemented \\
+    Run with live camera stream & Test images are read from files and processed one by one & Not yet implemented \\
+    Evaluate on an independent test set (model-car domain) & Only 408 BDD100K test images are available, and they were also used for configuration selection & Not yet implemented \\
+    Send results to the controller & The 932-byte packet format is defined and verified on PC & Not yet integrated on board \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Section~\ref{sec:phase2_plan} schedules these open items in the Phase 2 plan.
+
+\section{FPGA Subsystem Implementation and Evaluation}
+\label{sec:fpga_implementation}
+\label{sec:fpga-impl}
+\label{sec:fpga-res}
+
+\begingroup\sloppy
+This section describes how the lane-detection pipeline of
+Section~\ref{sec:fpga-pipeline} was implemented on the KV260 and reports the
+measured results. The main text covers the design decisions and the evaluation.
+Appendix~\ref{app:rtl} gives the architecture, control logic, and timing of every
+module.
+
+\subsection{RTL Implementation}
+\label{sec:fpga-rtl-org}
+
+\textbf{Organization.} The pipeline consists of five IP cores. Each core has a thin
+Verilog wrapper, which Vivado references in the block design, and SystemVerilog
+modules that hold all the logic. Four blocks are shared between the cores: a skid
+buffer, a frame controller, a line buffer, and a $3 \times 3$ window
+(Section~\ref{sec:fpga-shared}). Table~\ref{tab:fpga-ip-summary} summarizes the
+cores.
+
+\begin{table}[H]
+    \centering
+    \caption{Summary of the five lane-detection IP cores.}
+    \label{tab:fpga-ip-summary}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{2.6cm} l}
+        \toprule
+        \textbf{IP core} & \textbf{Structure} & \textbf{Key design choice} & \textbf{Latency (cycles)} & \textbf{Details} \\
+        \midrule
+        Grayscale  & Four-stage multiply and add & Division by $2^{16}$ as a bit slice & $6$ & \ref{sec:fpga-impl-gray} \\
+        Sobel      & Line buffer, window, two-stage core & No multiplier, $\tan 22.5^{\circ}$ by shift-and-add & $4$ & \ref{sec:fpga-impl-sobel} \\
+        NMS + Otsu & Suppression and $766$-bin histogram in parallel & Threshold search without division & $3$, plus at most $31\,349$ between frames & \ref{sec:fpga-impl-nms} \\
+        Hysteresis & Two feedback row buffers, one window & Single pass with causal feedback & $2$ & \ref{sec:fpga-impl-hys} \\
+        Hough      & $45$ voting lanes, peak detector, Top-$16$ sorter & Four angles per lane, four cycles per edge pixel & $134\,134$ for the peak scan & \ref{sec:fpga-impl-hough} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Clock, reset, and flow control.} All modules share one clock and one
+asynchronous active-low reset. Only control state is reset, so that datapath
+registers and memories map to DSP slices and Block RAM~\cite{wp272,ug573,ug901}.
+Every core follows the AXI4-Stream handshake. The four filtering cores stall their
+whole pipeline through a single enable, and a skid buffer at their output registers
+both \texttt{tvalid} and \texttt{tready}~\cite{laforest_skid,zipcpu2019,abbas2018,pg085}. This breaks the
+combinational ready path between cores and still sustains one pixel per clock.
+
+\textbf{Image filtering cores.} The grayscale, Sobel, NMS, and hysteresis cores each
+accept one pixel per clock. They keep at most two image rows in Block RAM, and the
+frame controller generates the border flags and flushes the last row, so none of them
+needs a frame memory~\cite{bailey2023}. The Otsu histogram forwards the updated count when two
+consecutive pixels fall into the same bin, which removes the read-after-write hazard
+without a stall. The threshold search compares candidates by cross-multiplication on
+three shared DSP multipliers instead of dividing. Its result applies to the next
+frame, and the search takes at most $125~\mu$s, or $3.4\%$ of a frame.
+
+\textbf{Hough core.} Figure~\ref{fig:fpga-hough-wrap} shows the largest core. Edge pixels inside the region of interest enter a $512$-entry
+FIFO and are voted by $45$ parallel lanes. Each lane covers four angles with two DSP
+slices and one Block RAM of $2\,940 \times 11$~bits. The four votes of a pixel go to
+disjoint address regions, so the lanes need no forwarding logic. After the last
+pixel, the peak detector scans the $180 \times 735$ accumulator with a $5 \times 5$
+window, clears each cell as it reads, and keeps the $16$ strongest peaks. The
+results are copied at once into AXI4-Lite registers together with a frame counter
+and an overrun flag, which lets the PS detect an overwritten result. The region of
+interest and the skipped angle band are also registers, so they can change between
+frames without a new bitstream.
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[angle=90,height=0.9\textheight]{graphics/lane/drawio/hough_wrapper_arch.png}
+    \caption{Hough IP architecture.}
+    \label{fig:fpga-hough-wrap}
+\end{figure}
+
+\subsection{System Integration and PS Software}
+\label{sec:fpga-integration}
+
+\textbf{Block design.} Figure~\ref{fig:fpga-soc-bd} shows the complete system. An AXI
+DMA in simple mode reads one frame from DDR4 and streams it through the five cores. An
+AXI4-Stream broadcaster sends the binary edge map both to the Hough core and back to
+DDR4, where it is compared with the golden model. The PS reaches the DMA and the
+Hough registers over AXI4-Lite. The whole PL runs in one $250$~MHz clock domain, so
+no clock-domain crossing is needed. The system was built in six steps, from a DMA
+loopback to the full chain, with one core added per bitstream
+(Table~\ref{tab:fpga-bd-milestones}).
+
+\begin{figure}[p]
+    \centering
+    \includegraphics[angle=90,height=0.9\textheight]{graphics/lane/drawio/soc_block_design.png}
+    \caption{Block design of the lane detection system.}
+    \label{fig:fpga-soc-bd}
+\end{figure}
+
+\textbf{PS software.}
+\phantomsection\label{sec:fpga-ps-sw}Python code on the Cortex-A53 loads the overlay, sets the PL clock to $250$~MHz,
+and allocates the DMA buffers once. For each frame, it packs the pixels into 32-bit
+words, writes the Hough registers, arms the S2MM channel before starting MM2S, and
+polls \texttt{STATUS} until \texttt{DONE} (Figure~\ref{fig:fpga-ps-seq}). It then
+reads the peaks, checks the frame counter again, and runs the lane post-processing of
+Section~\ref{sec:fpga-post}.
+
+\subsection{Verification}
+\label{sec:fpga-verif}
+\phantomsection\label{sec:fpga-res-correct}%
+Every core was checked bit for bit against an independent NumPy golden model. In
+simulation, SystemVerilog testbenches streamed $1280 \times 720$ BDD100K frames with
+random gaps and backpressure in \texttt{xsim} and Verilator. On the board, the six
+bitstreams were checked one after another, and the final one then ran two long image
+sequences under a single overlay load (Table~\ref{tab:fpga-res-bitexact}). All
+$1\,408$ frames of these sequences matched the golden model with no overrun.
+Figure~\ref{fig:fpga-res-chain} shows the output of each stage, and
+Figure~\ref{fig:fpga-res-ego} shows the ego lane found on the same frame.
+
+\begin{table}[H]
+    \centering
+    \caption{On-board bit-exact functional verification summary.}
+    \label{tab:fpga-res-bitexact}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l >{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Subset} & \textbf{Bitstream(s)} & \textbf{Verified outputs} & \textbf{Bit-exact} & \textbf{\texttt{FRAME\_\allowbreak{}ID}} & \textbf{\texttt{OVERRUN}} \\
+        \midrule
+        Highway-6\textsuperscript{*} & L1--L6 (6 stages) & Full S2MM buffer + CSRs & $37/37$ & $6$ (L6) & $0$ \\
+        Shadow-1000 & \texttt{hough\_\allowbreak{}loopback} & \texttt{PEAK[0..15]}, \texttt{N\_\allowbreak{}VALID}, edge count & $1\,000/1\,000$ & $1\,000$ & $0$ \\
+        Labeled-408 & \texttt{hough\_\allowbreak{}loopback} & \texttt{PEAK[0..15]}, \texttt{N\_\allowbreak{}VALID}, edge count & $408/408$ & N/R\textsuperscript{$\dagger$} & $0$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}L3 verified $L_1$ magnitude directly while L4--L6 verified gradient orientation indirectly. \textsuperscript{$\dagger$}Not recorded during the Labeled-408 batch run.}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/results/res_chain.png}
+    \caption{PL pipeline stage outputs (L2--L6) on a Highway-6 frame.}
+    \label{fig:fpga-res-chain}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\textwidth]{graphics/results/ego_lane_board.png}
+    \caption{PS ego-lane output on the same Highway-6 frame.}
+    \label{fig:fpga-res-ego}
+\end{figure}
+
+\subsection{Evaluation Setup}
+\label{sec:fpga-res-setup}
+
+All measurements ran on a Kria KV260 under Ubuntu 22.04.5 with the tools of
+Table~\ref{tab:tab4_1}, on three subsets of BDD100K
+(Table~\ref{tab:fpga-res-datasets}). The shadow classes of Shadow-1000 follow the
+share of road pixels darker than $0.6\times$ the median road intensity: below $5\%$
+(normal), $5$--$20\%$ (light), and at least $20\%$ (heavy).
+
+\begin{table}[H]
+    \centering
+    \caption{BDD100K test subsets used for KV260 evaluation.}
+    \label{tab:fpga-res-datasets}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Subset} & \textbf{Frames} & \textbf{Content} & \textbf{Evaluation role} \\
+        \midrule
+        Highway-6 & 6 & Highway scenes & Milestones, PL streaming, CPU/DPU benchmarks, SOM power \\
+        Shadow-1000 & 1\,000 & Daytime road scenes (400 normal, 300 light, 300 heavy shadow) & Bit-exact batch, latency breakdown, DPU power/energy, shadows \\
+        Labeled-408 & 408 & Labeled test split (Table~\ref{tab:tab4_2}) & Lane accuracy, DPU fast path, mIoU \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\textbf{Configuration.} Hough voting used rows $380$--$699$ and skipped
+$\theta \in [70^{\circ}, 110^{\circ}]$. Post-processing used $y_{\text{top}} = 450$,
+$y_{\text{bot}} = 719$, $(\lambda_c, \lambda_w, \lambda_v) = (0.5, 1.0, 0.15)$,
+$(\lambda_1, \lambda_2, \lambda_3) = (0.4, 0.3, 0.3)$, and $\kappa \in [0.1, 1.0]$.
+
+\textbf{Measurement.} PL runtime was timed by polling \texttt{STATUS.DONE} in
+continuous streaming and with PYNQ's \texttt{dma.wait()} in batch runs. Power comes
+from the on-board INA260 sensor on the $5$~V SOM rail, so it covers the PS, the PL,
+and the DDR together. Idle power drifts between board sessions, so power is compared
+only within one session.
+
+\textbf{Baselines.} The CPU baseline runs OpenCV~4.11.0 (grayscale, Canny, and
+\texttt{HoughLines}) on the Cortex-A53, on Highway-6 only because of its long runtime.
+It votes over the full image, uses Canny without Otsu, and does not select the ego
+lane, so it serves only as a speed and energy reference.
+The DPU baseline runs the team's FSNet~INT8 model
+(Section~\ref{sec:deployment_kv260}). FSNet outputs a pixel mask and not lines, so the
+two branches are compared on latency, power, and lane accuracy.
+
+\subsection{Synthesis and Implementation Results}
+\label{sec:fpga-res-util}
+
+Table~\ref{tab:fpga-res-util} lists the resources of the final design on the
+XCK26~\cite{ds987}. The Hough core takes $91.4\%$ of the Block RAM and $90$ of the
+$97$ DSP slices, while the other four cores stay small. Block RAM ($52.78\%$) is
+therefore the tightest resource for adding a CNN accelerator to the same bitstream,
+and all $64$ UltraRAM blocks remain free. The design met timing at $250$~MHz with
+$+0.089$~ns WNS and $+0.010$~ns WHS.
+
+\begin{table}[H]
+    \centering
+    \caption{Post-implementation resource utilization of \texttt{hough\_\allowbreak{}loopback}.}
+    \label{tab:fpga-res-util}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X r r c r}
+        \toprule
+        \textbf{Block} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM tiles (36K + 18K)} & \textbf{DSP} \\
+        \midrule
+        Grayscale                 & $88$      & $110$     & $0$                 & $3$   \\
+        Sobel                     & $296$     & $200$     & $1$ ($1 + 0$)       & $0$   \\
+        NMS + Otsu                & $1\,122$  & $2\,084$  & $2.5$ ($2 + 1$)     & $4$   \\
+        Hysteresis                & $94$      & $48$      & $1$ ($0 + 2$)       & $0$   \\
+        Hough                     & $4\,519$  & $4\,076$  & $69.5$ ($46 + 47$)  & $90$  \\
+        AXI DMA                   & $1\,434$  & $2\,132$  & $2$ ($2 + 0$)       & $0$   \\
+        SmartConnect (ctrl + data)& $2\,395$  & $3\,467$  & $0$                 & $0$   \\
+        Processor System Reset    & $17$      & $52$      & $0$                 & $0$   \\
+        \midrule
+        \textbf{Total (report)\textsuperscript{*}} & \textbf{9\,966} & \textbf{12\,171} & \textbf{76 (51 + 50)} & \textbf{97} \\
+        XCK26 capacity~\cite{ds987} & $117\,120$ & $234\,240$ & $144$             & $1\,248$ \\
+        \textbf{Device utilization} & \textbf{8.51\%} & \textbf{5.20\%} & \textbf{52.78\%} & \textbf{7.77\%} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Includes $+1$ LUT and $+2$ FFs of top-level interconnect glue; UltraRAM usage is $0/64$ blocks.}
+\end{table}
+
+\subsection{Throughput and Latency}
+\label{sec:fpga-res-perf}
+
+\textbf{PL pipeline (Highway-6).} One frame needs $921\,600$ cycles to stream and
+$134\,134$ cycles for the peak scan, so the ideal PL runtime at $250$~MHz is
+$4.22$~ms. The measured runtime is $4.42$~ms, which reaches $95.6\%$ of this ideal.
+Table~\ref{tab:fpga-res-highway-time} compares it with the CPU baseline.
+
+\begin{table}[H]
+    \centering
+    \caption{PL versus CPU runtime on Highway-6.}
+    \label{tab:fpga-res-highway-time}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X r r c}
+        \toprule
+        \textbf{Configuration} & \textbf{Stage medians (ms)} & \textbf{Total (ms)} & \textbf{FPS} & \textbf{Speedup} \\
+        \midrule
+        CPU OpenCV (4 threads)\textsuperscript{*} & Gray $1.07$ + Canny $8.01$ + Hough $138.52$ & $147.24$ & $6.8$ & $1.0\times$ \\
+        PS BGR packing + PL pipeline & BGR packing $13.86$ + PL $4.42$ & $18.28$ & $54.7$ & $8.1\times$ \\
+        \textbf{PL pipeline only} & \textbf{DMA $3.83$ $\to$ \texttt{DONE} $4.42$ (p99 $4.44$)} & \textbf{4.42} & \textbf{226.3} & \textbf{33.3$\times$} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Measured on Cortex-A53; total is the median of the measured chain, so stage medians do not add exactly. Standalone NumPy $L_1$ Sobel measured $14.16$~ms for reference; BGR packing was measured with the notebook routine, whereas the batch script measured $9.66$~ms (Table~\ref{tab:fpga-res-breakdown}). PL timed by polling \texttt{STATUS.DONE} over $600$ frames.}
+\end{table}
+
+\textbf{End-to-end latency.} Table~\ref{tab:fpga-res-breakdown} splits the runtime of
+both branches into stages. The accelerators take only $30.6\%$ of the RTL branch and
+$4.5\%$ of the standard DPU branch. The rest is pixel packing and preprocessing on the
+Cortex-A53 (Figure~\ref{fig:fpga-res-breakdown}), which Phase 2 addresses (Chapter~\ref{ch:conclusion}). On Labeled-408, a
+lookup table and band-limited decoding shorten the DPU branch by $27.0\%$ with
+identical masks in the evaluated band.
+
+\begin{table}[H]
+    \centering
+    \caption{End-to-end stage latency: RTL lane vs.\ DPU (ms).}
+    \label{tab:fpga-res-breakdown}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c}
+        \toprule
+        \textbf{Pipeline stage} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU std.}\\{\scriptsize (Shadow-1000)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU fast}\\{\scriptsize (Labeled-408)\textsuperscript{*}}\end{tabular} \\
+        \midrule
+        JPEG decode (A53, shared)         & $17.63$ ($27.29$) & (shared)          & $17.02$ ($18.40$) \\
+        CPU packing / preprocessing       & $9.66$ ($10.59$)  & $55.47$ ($57.08$) & $42.84$ ($43.10$) \\
+        Accelerator compute (PL / DPU)    & \textbf{4.82 (5.01)} & \textbf{3.09 (3.30)} & \textbf{3.09 (3.15)} \\
+        CPU post-processing               & $1.27$ ($1.51$)   & $10.73$ ($12.10$) & $4.34$ ($4.41$)   \\
+        \midrule
+        \textbf{Total, excl.\ decode (ms)}\textsuperscript{$\dagger$} & \textbf{15.74 (16.81)} & \textbf{69.33 (71.34)} & \textbf{50.39 (50.66)} \\
+        \textbf{Throughput, excl.\ decode} & \textbf{63.5~fps} & \textbf{14.4~fps} & \textbf{19.8~fps} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}All latencies are in ms: Shadow-1000 reports median (p99); Labeled-408 reports median (p95), where RTL total was $15.69$~ms ($63.7$~fps) and standard DPU was $69.00$~ms ($14.5$~fps). \textsuperscript{$\dagger$}Medians of per-frame sums.}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{graphics/results/res_breakdown.jpg}
+    \caption{Median per-stage latency of the RTL lane and DPU branches.}
+    \label{fig:fpga-res-breakdown}
+\end{figure}
+
+\subsection{Power and Energy Efficiency}
+\label{sec:fpga-res-power}
+
+Table~\ref{tab:fpga-res-power} reports total SOM power when idle (bitstream loaded, no
+frames) and when running. In every session, the DPU overlay draws $1.58$~W more than
+the lane design when idle, and $1.67$--$2.14$~W more when running. Lane processing adds
+only $0.42$--$0.56$~W above idle.
+
+\begin{table}[H]
+    \centering
+    \caption{Measured total SOM power in watts (W).}
+    \label{tab:fpga-res-power}
+    \small
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabularx}{\textwidth}{l >{\centering\arraybackslash}X >{\centering\arraybackslash}X c c}
+        \toprule
+        \textbf{Dataset} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{RTL lane}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU FSNet}\\{\scriptsize idle $\to$ run ($\Delta$)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (idle)}\end{tabular} &
+        \begin{tabular}[c]{@{}c@{}}\textbf{DPU $-$ RTL}\\{\scriptsize (run)}\end{tabular} \\
+        \midrule
+        Highway-6\textsuperscript{*} & $3.61 \to 4.17$ ($+0.56$) & $5.19 \to 5.84$ ($+0.65$) & $+1.58$ & $+1.67$ \\
+        Shadow-1000 & $3.46 \to 3.91$ ($+0.45$) & $5.04 \to 5.86$ ($+0.82$) & $+1.58$ & $+1.95$ \\
+        Labeled-408 & $3.22 \to 3.65$ ($+0.42$) & $4.80 \to 5.79$ ($+0.99$)\textsuperscript{$\dagger$} & $+1.58$ & $+2.14$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Highway-6 lane row measured continuous PL streaming ($218$~fps; $99/728$ idle/run samples; DPU $60/99$); Shadow-1000 ($200$ samples) and Labeled-408 ($82$ samples) measured full pack + PL + post-processing. \textsuperscript{$\dagger$}Included two DPU calls per frame to verify the fast path.}
+\end{table}
+
+Energy per frame is $E = P_{\text{run}} \times t$. On Shadow-1000, excluding JPEG
+decoding, the RTL branch uses $61.5$~mJ per frame ($3.909$~W over $15.74$~ms) and the
+DPU branch uses $406.3$~mJ ($5.861$~W over $69.33$~ms), which is $6.6\times$ more. On
+Highway-6, one pass of the CPU chain costs $577.6$~mJ ($3.92$~W over $147.24$~ms),
+against $19.1$~mJ for one frame of continuous PL streaming and $18.1$~mJ for one DPU
+inference call. The advantage of the RTL branch therefore comes from its much lighter
+work on the CPU, and not from the accelerator itself.
+
+\subsection{Lane Detection Accuracy}
+\label{sec:fpga-res-quality}
+
+\textbf{Labeled-408.} Accuracy is measured by the strict ego-lane IoU (frames without a
+two-sided lane polygon score~$0$), the median error of the lane center at $y = 560$,
+and the center miss rate. Table~\ref{tab:fpga-res-quality} places the PL branch next to
+the DPU mask of Section~\ref{sec:post_quantization}. The PL branch found a two-sided
+polygon on $225$ of the $350$ frames with a labeled ego lane ($64.3\%$). The other
+frames score~$0$ and pull the mean IoU down to $0.299$; over the frames with a polygon
+alone, the mean is about $0.47$. Only $1.8\%$ of the $277$ frames with a labeled center
+had no detected center, yet the median error was $147.5$~px. The branch therefore
+rarely loses the lane entirely, but it often locks onto a wrong boundary formed by
+vehicle, hood, or shadow edges. The hardware is not the cause, because all $408$ frames
+matched the golden model. The two rows cover different row bands, so their IoU values
+show a trend and not an exact gap.
+
+\begin{table}[H]
+    \centering
+    \caption{Ground-truth ego-lane accuracy on Labeled-408.}
+    \label{tab:fpga-res-quality}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X c c c c c}
+        \toprule
+        \textbf{Method} & \textbf{Polygon} & \textbf{Strict IoU} & \textbf{Err.\ $y{=}560$} & \textbf{Miss} & \textbf{Err.\ $>100$~px} \\
+        \midrule
+        PL + PS post-processing                  & $64.3\%$  & $0.299$ & $147.5$~px & $1.8\%$ & $59.2\%$ \\
+        DPU FSNet pixel mask\textsuperscript{*}  & $100.0\%$ & $0.840$ & $10.0$~px  & $1.4\%$ & $18.4\%$ \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Evaluated over $y \in [450, 599]$ on $343$ frames with an ego-lane label; the PL branch was evaluated over $y \in [450, 719]$ on $350$ frames. Center errors use the $277$ frames with a labeled center at $y = 560$.}
+\end{table}
+
+\textbf{Agreement with the DPU mask on unlabeled frames.} On Highway-6, the PL branch
+found both boundaries on $6/6$ frames, with a median IoU of $0.902$ against the DPU
+mask. These frames belong to the $11$ highway images used to set the post-processing
+parameters, so this is a best-case result. On Shadow-1000, it found both boundaries on
+$64.6\%$ of the frames, and the median IoU fell from $0.468$ in normal scenes to $0.325$
+in light shadow and $0.139$ in heavy shadow.
+
+\subsection{Comparison with Baselines and Related Work}
+\label{sec:fpga-res-related}
+\phantomsection\label{sec:fpga-res-compare}%
+\textbf{Baselines.} The PL pipeline is $33.3\times$ faster than the CPU chain. Against
+the DPU branch, the RTL branch is $4.4\times$ faster end to end ($3.2\times$ against
+the fast path) and uses $6.6\times$ less energy. The DPU is much more accurate and stays
+stable in dark scenes ($0.844$ ego-lane IoU by day and $0.821$ in the dark), because
+straight-line Hough voting cannot tell lane markings from vehicle, hood, and shadow
+edges. This trade-off motivates the Phase 2 direction, where the AI branch recalibrates
+the PL pipeline.
+
+\textbf{Related work.} Table~\ref{tab:fpga-res-related} compares the pipeline with the
+four designs of Section~\ref{sec:related_fpga}, using the time per pixel because the
+resolutions differ. From RGB input to the Top-$16$ peaks and including the DMA transfer,
+this work reaches $4.79$~ns/pixel on the board. This is comparable to Lam
+($4.00$~ns/pixel) and to Guo and Wu ($4.70$~ns/pixel, edge detection only), both reported
+from simulation. Lam's video-level accuracy ($85.49\%$) is omitted because the protocol
+differs.
+
+\begin{table}[H]
+    \centering
+    \caption{Comparison with prior FPGA designs.}
+    \label{tab:fpga-res-related}
+    \footnotesize
+    \setlength{\tabcolsep}{3pt}
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.35cm} >{\raggedright\arraybackslash}X c c c c r r c r}
+        \toprule
+        \textbf{Work, device} & \textbf{Stages} & \textbf{Res.} & \textbf{MHz} & \textbf{ms} & \textbf{ns/px} & \textbf{LUT} & \textbf{FF} & \textbf{BRAM} & \textbf{DSP} \\
+        \midrule
+        Alshemi et al.~\cite{alshemi2022}, ZC706 & Sobel + bin.\ + Hough & $512^2$ & $100$ & $2.62$ & $9.99$ & $20\,022$ & $9\,439$ & $180$ & $180$ \\
+        Guo \& Wu~\cite{guo2023}, Cyclone IV E & Canny + Otsu (no Hough) & $512^2$ & $50$ & $1.231$ & $4.70$ & $3\,303$\textsuperscript{*} & --- & $261$~KB & --- \\
+        D.\ K.\ Lam~\cite{lam2024}, VC707 & Sobel + Hough + inv.\ Hough & $1024^2$ & $250$ & $4.19$ & $4.00$ & $2\,483$ & $3\,222$ & $36$ & $1$ \\
+        Yun \& Park~\cite{yun2024}, DE1-SoC & Canny + Hough & $1028{\times}720$ & $100$ & $12.53$\textsuperscript{$\dagger$} & $16.93$ & --- & --- & --- & --- \\
+        \textbf{This work, KV260} & \textbf{Full chain to Top-16} & \textbf{1280$\times$720} & \textbf{250} & \textbf{4.42} & \textbf{4.79} & \textbf{9\,966} & \textbf{12\,171} & \textbf{76} & \textbf{97} \\
+        \bottomrule
+    \end{tabularx}
+    \vspace{2pt}
+    {\footnotesize \textsuperscript{*}Reported as ``Used Slices''. \textsuperscript{$\dagger$}Calculated as $3.31 + 9.22$~ms from reported cycle counts. Guo \& Wu and Lam report simulation; Alshemi et al.\ stop at the Hough matrix; Yun \& Park and this work measure on the board.}
+\end{table}
+\par\endgroup
+
+\section{Control and Embedded Subsystem Implementation and Evaluation}
+\label{sec:control_implementation}
+
+\begingroup\sloppy
+\subsection{Purpose and Reference Model}
+\label{sec:steering-reference-model}
+
+The purpose of this simulation is to explain how the approximation coefficients in Equations \eqref{eq:steering-original-10}--\eqref{eq:steering-original-12} are selected and to determine whether the fitted equations reproduce the exact Ackermann trajectory more closely~\cite{scheffe2020}. The exact model is used as the expected mathematical output. The comparison is a numerical verification of the approximation, not a calibration against measurements from the physical vehicle.
+
+The assumed wheelbase is \(L\) = 0.192 m, with \(l_I=L/2\) = 0.096 m. For this controlled study, \(\gamma = d\) in radians, \(p_{1}\) = 1, and \(p_{8} = p_{9}\) = 0. The exact relationships derived previously are
+
+\[
+\begin{aligned}
+v_I^{\mathrm{exp}}&=v_O\sqrt{1+(\tfrac{l_I}{L}\tan d)^2},\\ \beta^{\mathrm{exp}}&=\arctan(\tfrac{l_I}{L}\tan d),\qquad \dot{\psi}^{\mathrm{exp}}=\tfrac{v_O}{L}\tan d.
+\end{aligned}
+\]
+Under the same assumptions, the reduced Taylor model is
+
+\[
+v_I^{\mathrm{mod}}=v_O(1+p_2d^2),\quad \beta^{\mathrm{mod}}=p_3d,\quad \dot{\psi}^{\mathrm{mod}}=p_4v_Od.
+\]
+The nominal coefficients follow from the small-angle derivations in Section~\ref{sec:steering-compensation}:
+
+\[
+p_2=\frac{(l_I/L)^2}{2}=0.125,\quad p_3=\frac{l_I}{L}=0.5,\quad p_4=\frac{1}{L}=5.208333\ \mathrm{m}^{-1}.
+\]
+
+\subsection{How the Coefficients Are Selected}
+\label{sec:steering-fitting-method}
+
+The training dataset consists of 201 uniformly spaced steering commands from \(-20^\circ\) to \(20^\circ\), at \(v_{O}\) = 1 m/s. To select \(p_{2}\), the midpoint speed is calculated for each training angle using the exact Ackermann equation and the reduced Taylor equation. The root mean square error (RMSE) is
+
+\[
+\mathrm{RMSE}(p_2)=\sqrt{\frac{1}{N}\sum_{j=1}^N\left(v_{I,j}^{\mathrm{mod}}-v_{I,j}^{\mathrm{exp}}\right)^2},\qquad N=201.
+\]
+A smaller RMSE means that the approximation is closer to the exact relationship over the training interval. The same procedure is applied to \(p_{3}\) using the direction angle \(\beta\) and to \(p_{4}\) using the yaw rate \(\dot{\psi}\). Under the fixed calibration assumptions, the three coefficients affect separate outputs and can therefore be fitted independently.
+
+The least-squares method selects the value of each coefficient that minimizes its error. The coefficient sweeps on the following pages compare multiple tested values and show why the fitted values are preferable to the nominal Taylor coefficients for this training interval. The plotted intervals are illustrative; the minima are calculated independently of the plotted grid.
+
+\subsection{Ackermann Simulation and Parameter Identification}
+\label{sec:steering-identification}
+
+\subsubsection{Searching for the Midpoint-Speed and Direction Coefficients}
+For \(p_{2}\), only the midpoint-speed equation is varied. The horizontal axis in Figure~\ref{fig:steering-original-6.2}(a) represents candidate values of \(p_{2}\); the vertical axis shows the speed RMSE in mm/s. The square marks the nominal Taylor coefficient and the circle marks the fitted minimum. Moving to either side of the minimum increases the error.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=16,viewport=67.5 496.890 528.5 685.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=16,viewport=67.5 174.890 528.5 364.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.32\linewidth}
+    \centering
+    \includegraphics[page=17,viewport=67.5 493.890 528.5 683.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (c)}
+  \end{minipage}
+  \caption[RMSE of the midpoint speed, velocity-direction angle, and yaw rate versus the trial coefficients.]{(a) Midpoint-speed RMSE as a function of the trial coefficient \(p_{2}\). (b) Velocity-direction angle RMSE as a function of the trial coefficient \(p_{3}\). (c) Yaw-rate RMSE as a function of the trial coefficient \(p_{4}\).}
+  \label{fig:steering-original-6.2}
+\end{figure}
+
+The nominal value 0.125000 gives an RMSE of 0.401382 mm/s. The minimum occurs at \(p_{2}\) = 0.131971, reducing the error to 0.117961 mm/s. The difference arises because a second-order polynomial approximates the exact nonlinear speed relationship over a finite interval rather than only at zero steering.
+
+For \(p_{3}\), the same procedure compares \(p_{3}d\) with the exact direction angle \(\beta\). This time the vertical axis is the angle RMSE in degrees.
+
+The minimum occurs at \(p_{3}\) = 0.509436 rather than the nominal 0.500000. The direction-angle RMSE decreases from 0.\(119710^\circ\) to 0.\(048374^\circ\). Both graphs contain a single error curve, making the selection criterion visible without comparing multiple output signals.
+
+\subsubsection{Searching for the Yaw-Rate Coefficient}
+The coefficient \(p_{4}\) determines the proportional relationship between the steering command and the yaw rate. The exact expression uses tan \(d\), whereas the approximate expression uses \(d\). The nominal coefficient is \(1/L\); it is a small-angle result. The search determines a coefficient that better approximates the nonlinear function over the selected steering range.
+
+The lowest yaw-rate RMSE occurs at \(p_{4}\) = 5.341211 m\({}^{-1}\). At this point the error is 0.\(686493^\circ\)/s, compared with 1.\(687905^\circ\)/s for the nominal value 5.208333 m\({}^{-1}\). Increasing or decreasing \(p_{4}\) away from the minimum causes the predicted yaw rate to depart further from the exact value across the training samples.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Nominal and fitted values with their static training errors.}
+  \label{tab:steering-original-6.1}
+  \small
+\begin{tabularx}{\linewidth}{@{}l r r X l@{}}
+\toprule
+\textbf{Parameter} & \textbf{Nominal} & \textbf{Fitted} & \textbf{RMSE: before \(\to\) after} & \textbf{Unit} \\
+\midrule
+\(p_2\) & 0.125000 & 0.131971 & \(0.401382\to0.117961\) & mm/s \\
+\(p_3\) & 0.500000 & 0.509436 & \(0.119710\to0.048374\) & deg \\
+\(p_4\) & 5.208333 & 5.341211 & \(1.687905\to0.686493\) & deg/s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The selected coefficients are not chosen because they happen to be close to the theoretical values. Each is chosen because it minimizes the corresponding squared error with respect to the exact model for the specified dataset. The results agree with the previous three-parameter study to six decimal places. The calibration coefficients \(p_{1} , p_{8}\) and \(p_{9}\) remain fixed because no measured velocity scaling or steering and orientation offsets are introduced in the reference data.
+
+The static fit demonstrates that the individual mathematical relationships are approximated more accurately. However, it does not prove that the accumulated position error will decrease. To investigate that question, the next test integrates the motion equations using a separate, time-varying steering maneuver.
+
+\subsection{Trajectory Verification}
+\label{sec:steering-trajectory-verification}
+
+\subsubsection{Trajectory Verification: Before Fitting}
+To make the trajectory comparison easy to interpret, the previous multi-turn test is replaced by one smooth left turn. A new synthetic input profile is defined over 0 \(\leq t \leq T\) = 2 s:
+
+\[
+v_O(t)=0.7+0.15\sin^2(\pi t/T)\ \mathrm{m/s},\quad d(t)=\frac{18\pi}{180}\sin(\pi t/T)\ \mathrm{rad}.
+\]
+The vehicle starts and ends with zero steering, reaches a maximum angle of \(18^\circ\), and remains within the static fitting interval. The speed varies from 0.70 to 0.85 m/s. These inputs are assumed for illustration and are not sensor measurements. They were not used as a trajectory-fitting objective.
+
+All models begin at \((x,y,\psi)=(0,0,0)\) and use the same forward Euler integration, with \(T_s=0.02\) s and 101 samples:
+
+\[
+\begin{aligned}
+x_{j+1}&=x_j+T_sv_{I,j}\cos(\psi_j+\beta_j),\\ y_{j+1}&=y_j+T_sv_{I,j}\sin(\psi_j+\beta_j),\\ \psi_{j+1}&=\psi_j+T_s\dot{\psi}_j.
+\end{aligned}
+\]
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=18,viewport=67.5 240.890 528.5 531.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=19,viewport=67.5 391.890 528.5 681.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}
+  \caption{(a) Exact Ackermann trajectory versus the nominal Taylor trajectory at I. (b) Exact Ackermann trajectory versus the fitted Taylor trajectory at I.}
+  \label{fig:steering-original-6.5}
+\end{figure}
+
+The solid line is the exact mathematical reference. The dashed line uses the original Taylor coefficients. The circle and cross show their final positions. Although the curves begin together, the approximation introduces speed, direction and yaw-rate differences that accumulate during motion. The final position discrepancy is 30.24 mm and the position RMSE over the complete maneuver is 13.48 mm.
+
+\subsubsection{Trajectory Verification: After Fitting}
+The experiment is repeated with the same input signals, initial position and integration method. Only the values of \(p_{2} , p_{3}\) and \(p_{4}\) are changed to the fitted values in Table~\ref{tab:steering-original-6.1}. Figure~\ref{fig:steering-original-6.5}(b) uses exactly the same axis limits and spatial scale as Figure~\ref{fig:steering-original-6.5}(a), so visual improvement is not caused by changing the plot scale.
+
+The fitted trajectory lies closer to the reference in this maneuver. For each sample, define the position discrepancy as \(e_j=\sqrt{(x_j-x_j^{\mathrm{exp}})^2+(y_j-y_j^{\mathrm{exp}})^2}\). Position RMSE is \(\sqrt{\sum_j e_j^2/N}\), and final position error is \(e_N\). Yaw-angle RMSE is computed from the integrated orientation differences, rather than the static yaw-rate differences.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Results from the two-second trajectory experiment.}
+  \label{tab:steering-original-6.2}
+  \small
+\begin{tabularx}{\linewidth}{@{}X r r r@{}}
+\toprule
+\textbf{Metric} & \textbf{Nominal} & \textbf{Fitted} & \textbf{Reduction} \\
+\midrule
+Position RMSE (mm) & 13.483 & 1.786 & 86.75\% \\
+Final position error (mm) & 30.244 & 2.626 & 91.32\% \\
+Yaw-angle RMSE (deg) & 1.418 & 0.144 & 89.82\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The results demonstrate the benefit of the fitted coefficients for this specific simulated maneuver. The reduction is not a universal guarantee for other inputs, especially outside the training interval. The coefficients are numerical approximation parameters, not identified physical errors of the real vehicle. The plots and metrics illustrate the numerical comparison of the three models. The next chapter uses the established vehicle geometry to define obstacle position and avoidance targets.
+
+\subsection{Velocity-Dependent Steering Bounding Verification}
+\label{sec:steering-bound-verification}
+
+\subsubsection{Numerical Illustration of the Steering Limit}
+Equation \eqref{eq:steering-original-18} is evaluated for rear-axle speeds from 0 to 5 m/s, using the illustrative wheelbase \(L=0.192\) m from Section~\ref{sec:steering-reference-model}, mechanical limits \(-30^\circ\) and \(+30^\circ\), and \(a_{y,\max}=2\) m/s\(^2\). These are assumed simulation settings, not measured vehicle limits or recommended operating speeds. Calculations use radians; angles are displayed in degrees.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=21,viewport=67.5 503.890 528.5 686.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (a)}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\linewidth}
+    \centering
+    \includegraphics[page=22,viewport=67.5 386.890 528.5 561.890,clip,width=\linewidth]{graphics/steering/Steering_report.pdf}\par\smallskip
+    {\small (b)}
+  \end{minipage}
+  \caption{(a) Lower and upper steering-angle bounds versus rear-axle speed. (b) Hard saturation at a simulated rear-axle speed of 2 m/s.}
+  \label{fig:steering-original-6.7}
+\end{figure}
+
+At low speed the mechanical constraint determines the limit. The transition to the acceleration constraint occurs when \(\tan\gamma_{\max}=La_{y,\max}/v_O^2\), giving
+
+\[
+v_{\mathrm{transition}}=\sqrt{\frac{La_{y,\max}}{\tan\gamma_{\max}}}=0.816\ \mathrm{m/s}.
+\]
+Above this speed, the upper and lower bounds approach zero as the acceleration constraint becomes more restrictive. The shaded region between the two curves represents the permitted signed steering angles under the chosen model and assumptions.
+
+\subsubsection{Numerical Verification and Interpretation}
+Table~\ref{tab:steering-original-6.3} compares the constant requested steering angle (\(\gamma=20^\circ\)) with the output angle \(\gamma _{\mathrm{limited}}\). The last column uses the output angle in Equation \eqref{eq:steering-original-17}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Requested and output steering angles under velocity-dependent constraints.}
+  \label{tab:steering-original-6.3}
+  \small
+\begin{tabularx}{\linewidth}{@{}r X X X r@{}}
+\toprule
+\(v_O\) (m/s) & Admissible angle (deg) & Requested angle (deg) & Output angle (deg) & \(|a_{y,O}|\) (m/s\(^2\)) \\
+\midrule
+0.00 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.000 \\
+0.50 & \([-30.00, +30.00]\) & 20.00 & 20.00 & 0.474 \\
+1.00 & \([-21.01, +21.01]\) & 20.00 & 20.00 & 1.896 \\
+2.00 & \([-5.48, +5.48]\) & 20.00 & 5.48 & 2.000 \\
+3.00 & \([-2.44, +2.44]\) & 20.00 & 2.44 & 2.000 \\
+5.00 & \([-0.88, +0.88]\) & 20.00 & 0.88 & 2.000 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The simulation checks 501 speeds and 401 steering requests (200,901 combinations), using \(k_s=1\) and \(p_8=0\) as illustrative calibration values. Angle and command clipping agree numerically, and the mechanical and modeled acceleration limits are satisfied to numerical tolerance. These results verify the mathematical implementation only. If clipping prevents the vehicle from following an avoidance path, the speed must be reduced or the path recalculated; collision clearance must be checked again. The actual values of \(\gamma_{\max}\) and \(a_{y,\max}\) remain subject to measurement and validation.
+\par\endgroup
+
+\section{Attached Links}
+\label{sec:attached_links}
+
+The source code of the three subsystems is available in the project repository, in the folders \texttt{ai\_computervision}, \texttt{fpga\_ip}, and \texttt{ackermann\_sim}.
+
+\begin{itemize}[leftmargin=1.8em, itemsep=6pt]
+  \item GitHub repository:\\ {\color{blue}\url{https://github.com/callmechung/hardware_accelerator_autonomouscar}}
+\end{itemize}

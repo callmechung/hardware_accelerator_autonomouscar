@@ -1,15 +1,15 @@
 \frontchapter{Tóm tắt}
 
-[Đoạn 1 -- Bối cảnh và Lý do chọn đề tài: Trình bày ngắn gọn bài toán thực tế, hạn chế của các giải pháp hiện có và động lực thực hiện luận văn.]
+Một xe tự hành thu nhỏ phải nhận biết đường đi với tài nguyên tính toán rất hạn chế. Các mô hình detection chỉ nhận ra những lớp đối tượng đã được huấn luyện, nên vật thể lạ trên làn đường có thể bị bỏ sót. Phương pháp phát hiện làn đường cổ điển thì rẻ, nhưng độ chính xác giảm khi có bóng đổ hoặc vạch kẻ mờ. Vì vậy, luận văn này dùng phân đoạn vùng đi được (drivable-area segmentation), tức là gán nhãn cho chính mặt đường thay vì một danh sách đối tượng cố định.
 
-[Đoạn 2 -- Giải pháp đề xuất: Tóm tắt kiến trúc tổng thể hoặc phương pháp nghiên cứu chính gồm các thành phần:]
+Chúng tôi xây dựng phần nhận thức và phần điều khiển của xe trên board Kria KV260. Hệ thống gồm ba phần:
 \begin{enumerate}[leftmargin=1.8em, itemsep=4pt]
-  \item \textbf{[Thành phần 1]:} [Mô tả ngắn gọn chức năng chính.]
-  \item \textbf{[Thành phần 2]:} [Mô tả ngắn gọn chức năng chính.]
-  \item \textbf{[Thành phần 3]:} [Mô tả ngắn gọn chức năng chính.]
+  \item \textbf{Nhánh AI:} FSNet B2 là mạng phân đoạn bốn lớp gọn nhẹ, được lượng tử hóa INT8 và chạy trên DPU của Xilinx trên KV260.
+  \item \textbf{Nhánh PL:} Một chuỗi RTL trong programmable logic chuyển mỗi khung hình sang ảnh xám, tìm biên, chọn ngưỡng từ histogram, áp dụng hysteresis và thực hiện biến đổi Hough để trả về 16 đỉnh mạnh nhất (Top-16).
+  \item \textbf{Điều khiển và nhúng:} Mô hình Ackermann với giới hạn góc lái theo tốc độ và quỹ đạo né vật cản bậc năm được kiểm chứng bằng mô phỏng.
 \end{enumerate}
 
-[Đoạn 3 -- Kết quả đạt được: Tóm tắt môi trường thử nghiệm, bộ dữ liệu và các chỉ số đánh giá nổi bật đạt được.]
+Trên 408 ảnh kiểm tra của BDD100K, mô hình INT8 trên DPU đạt ego-lane IoU là 0.8257 và road IoU là 0.8999. DPU chạy mạng trong 3.09 ms, trong khi toàn bộ chuỗi AI mất 69.0 ms (14.5 FPS) ở đường chuẩn và 50.4 ms (19.8 FPS) ở đường nhanh, với công suất 5.79 W. Chuỗi RTL xử lý một khung hình trong 4.42 ms, nhanh hơn 33.3 lần so với OpenCV trên Cortex-A53. Tuy nhiên, ego-lane IoU nghiêm ngặt của nhánh này chỉ là 0.299, so với 0.840 của DPU. Trong mô phỏng, giới hạn góc lái được kiểm tra trên 200,901 tổ hợp, và các hệ số đã hiệu chỉnh giảm sai số vị trí quỹ đạo từ 13.483 mm xuống 1.786 mm. Còn ba hạn chế. Tập kiểm tra còn nhỏ và cũng được dùng để chọn cấu hình, kết quả điều khiển mới chỉ đến từ mô phỏng, và các nhánh chưa chạy cùng nhau trên xe.
 
 \vspace{0.5cm}
-\noindent\textbf{Từ khóa:} [Từ khóa 1], [Từ khóa 2], [Từ khóa 3], [Từ khóa 4], [Từ khóa 5].
+\noindent\textbf{Từ khóa:} ADAS, FPGA, Kria KV260, phân đoạn vùng đi được (drivable-area segmentation), biến đổi Hough.

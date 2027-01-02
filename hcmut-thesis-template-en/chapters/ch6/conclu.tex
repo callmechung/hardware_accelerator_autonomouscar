@@ -1,0 +1,153 @@
+% =========== Summary of Achievements ===========
+\section{Summary of Achievements}
+\label{sec:fpga-achievements}
+
+This work designed, verified, and deployed a lane detection accelerator on the
+Kria KV260. Five SystemVerilog IP cores (grayscale conversion, Sobel gradient,
+non-maximum suppression with Otsu thresholding, hysteresis thresholding, and
+the Hough transform with Top-16 peak selection) stream $1280 \times 720$ frames
+at one pixel per clock, and a Python stage on the Cortex-A53 extracts the ego
+lane from the Hough peaks. The main results of
+Chapter~\ref{ch:experiments_evaluation} are:
+\begin{itemize}
+    \item \textbf{Correctness:} the board output matched the golden models bit
+    for bit in all $37$ milestone checks and on all $1\,408$ batch frames.
+    \item \textbf{Implementation:} the complete design closed timing at
+    $250$~MHz (WNS $+0.089$~ns) using $8.51\%$ of the LUTs, $52.78\%$ of the
+    Block RAM, and $7.77\%$ of the DSPs of the XCK26.
+    \item \textbf{Speed and energy:} the PL processes one frame in $4.42$~ms
+    ($226.3$~fps, $95.6\%$ of the analytical limit), $33.3\times$ faster than
+    OpenCV on the Cortex-A53. The end-to-end lane branch ($15.74$~ms and
+    $61.5$~mJ per frame) is $4.4\times$ faster and uses $6.6\times$ less SOM
+    energy than the DPU FSNet baseline.
+    \item \textbf{Accuracy:} fusing the RTL result with the FSNet mask raised
+    the ego-lane IoU on Labeled-408 from $0.299$ to $0.556$ with no center
+    misses.
+\end{itemize}
+
+\textbf{Assessment against autonomous-driving design constraints.} Lin et
+al.\footnote{S.-C. Lin, Y. Zhang, C.-H. Hsu, M. Skach, M. E. Haque, L. Tang,
+and J. Mars, ``The Architectural Implications of Autonomous Driving:
+Constraints and Acceleration,'' in \textit{Proc.\ ASPLOS}, Williamsburg, VA,
+USA, 2018, Sec.~2.4.} group the requirements on the computing system of an
+autonomous vehicle into five main constraints: performance, predictability,
+storage, thermal, and power. Table~\ref{tab:fpga-constraints} checks the lane
+detection component of this work against them; the check covers this
+perception component only, not a complete driving system.
+
+\begin{table}[H]
+    \centering
+    \caption{Lane detection component versus autonomous-driving design constraints.}
+    \label{tab:fpga-constraints}
+    \small
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{2.5cm}}
+        \toprule
+        \textbf{Constraint} & \textbf{Requirement (Lin et al.)} & \textbf{This work} & \textbf{Status} \\
+        \midrule
+        Performance & Latency $< 100$~ms and frame rate $> 10$~fps
+                    & RTL lane $15.74$~ms ($63.5$~fps); hybrid $76.67$~ms median, $78.80$~ms p95 ($\approx 13.0$~fps); $\approx 94$~ms with median JPEG decode added
+                    & Met (hybrid estimated from separate runs) \\
+        Predictability & Judged by tail latency (high quantiles, up to the 99.99th percentile)
+                    & Highest measured quantile p99 ($1\,000$ frames); PL stage $4.82$~ms median, $5.01$~ms p99
+                    & Not yet demonstrated \\
+        Storage & Tens of TB of prior maps for localization
+                    & No prior map; per-frame DDR buffers of $3.7$~MB (input) and $0.9$~MB (edge map)
+                    & Not limiting \\
+        Thermal & System sits in the climate-controlled cabin; added cooling must remove its heat
+                    & SOM power $\le 5.86$~W in every run, below the $7.5$~W typical power of the K26; temperature not logged
+                    & Low heat load; not measured directly \\
+        Power & Compute, storage, and cooling power cut fuel efficiency (about $1$~MPG per $400$~W)
+                    & SOM power $3.65$--$3.91$~W (lane branch) and $5.79$--$5.86$~W (DPU); $\approx 10.4$~W including cooling
+                    & Met ($< 3\%$ of $400$~W) \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Performance and power are met, and storage does not limit this component,
+which processes each frame independently. Two points remain open. First,
+predictability is judged at quantiles up to the 99.99th percentile, which needs
+at least $10^4$ frames per run, whereas each batch run here contained at most
+$1\,000$ frames. The PL stage varied little, but the Python stages on the
+Cortex-A53 varied more (JPEG decode median $17.63$~ms, p99 $27.29$~ms on
+Shadow-1000) and ran on Linux without real-time scheduling. Second, the board
+temperature was not logged, so the thermal assessment rests on measured power:
+every run stayed at or below $5.86$~W, below the $7.5$~W typical power that
+AMD lists for the K26 SOM\footnote{AMD, ``Kria K26 System-on-Module,''
+product page,
+\url{https://www.amd.com/en/products/system-on-modules/kria/k26/k26c-commercial.html}.}.
+With the cooling overhead of $0.77$~W per watt reported by Lin et al., this
+load needs about $4.5$~W of extra cooling.
+
+% =========== 6.x Limitations ===========
+\section{Limitations}
+\label{sec:fpga-limits}
+
+\textbf{Sensitivity to occlusion and camera viewpoint.} The lane detection
+pipeline performs well when the road ahead is open and both lane boundaries are
+visible, as on the selected highway frames, where all six frames produced a
+two-sided lane with confidence $0.88$--$0.96$. Performance degrades when the
+boundaries are partly hidden or when other strong edges enter the region of
+interest. Vehicles covering the center line or lane markings, traffic signs,
+cast shadows, and the vehicle's own hood all produce straight edges that the
+geometric post-processing cannot reject semantically. On Labeled-408, the
+standalone RTL pipeline reached a strict ego-lane IoU of only $0.299$, and on
+Shadow-1000 its agreement with FSNet fell from a median of $0.468$ in normal
+scenes to $0.139$ in heavy-shadow scenes
+(Section~\ref{sec:fpga-res-quality}). In addition, the voting band
+(rows $380$--$699$) and the skipped angle range ($70^{\circ}$--$110^{\circ}$)
+were tuned for the BDD100K dashcam viewpoint; a camera mounted at a different
+height or angle requires these values to be re-tuned. The straight-line model
+also fits curved lanes only close to the vehicle, and errors grow near the hood
+($y = 700$).
+
+\textbf{Limited accuracy of the fusion stage.} Combining the RTL result with
+the FSNet mask raised the ego-lane IoU from $0.299$ to $0.556$, repairing
+$118$ frames while degrading $5$, but it remains well below the IoU of $0.840$
+achieved by the FSNet mask alone. The current fusion converts the mask into two
+straight boundary lines, which discards part of the information in the mask,
+and falls back to the RTL result whenever the mask is judged unreliable. The
+fusion rules therefore still need improvement before the hybrid output can
+match the accuracy of the network.
+
+\textbf{Data transfer and packing overhead on the PS.} Each frame is packed by
+Python on the Cortex-A53 into 32-bit words with one padding byte per pixel
+before the DMA transfer. Packing alone took $9.66$~ms of the $15.74$~ms
+end-to-end frame time, whereas the PL pipeline itself needed only $4.82$~ms
+(Section~\ref{sec:fpga-res-perf}). The system is therefore limited by the PS,
+not by the hardware accelerator, and the padding byte increases the DMA
+traffic by one third over packed 24-bit RGB.
+
+% Optional: evaluation scope (keep if space allows)
+\textbf{Evaluation scope.} The lane detection and DPU overlays were measured
+in separate runs, so the hybrid latency of $76.67$~ms is an estimate rather
+than a single-bitstream measurement. Power was measured on the whole SOM rail,
+not on the PL alone. The FSNet accuracy on Labeled-408 may be optimistic if
+those frames overlap with its training data, which remains to be confirmed.
+
+% =========== 6.x Future Work ===========
+\section{Future Work}
+\label{sec:fpga-future}
+
+The next phase addresses the limitations above and moves the system from
+offline images to a moving platform:
+\begin{itemize}
+    \item \textbf{Robustness to occlusion and viewpoint:} use the AI output to
+    adjust the Hough voting band and angle range at run time, and to guide the
+    selection of lane boundaries when markings are hidden by vehicles, signs,
+    shadows, or the hood. Because these settings are already exposed as PL
+    registers and Python parameters, no bitstream rebuild is required.
+    \item \textbf{Improved fusion:} keep more of the mask information, for
+    example by fitting a curved center line row by row instead of two straight
+    lines, and refine the rules that decide when the mask is trusted.
+    \item \textbf{Faster data path:} let the PL accept 24-bit RGB or camera
+    pixels directly, removing the Python packing step and the padding byte, and
+    move image resizing and normalization for the network into the PL.
+    \item \textbf{Single bitstream:} integrate the lane detection pipeline and
+    a custom CNN accelerator, replacing the DPU baseline, into one bitstream to
+    measure true end-to-end latency and power.
+    \item \textbf{Deployment on a scale vehicle:} mount the KV260 and a camera
+    on a 1/14-scale vehicle platform, similar to those used in Robocon
+    competitions, and evaluate lane keeping in closed loop on a test track in
+    real time.
+\end{itemize}

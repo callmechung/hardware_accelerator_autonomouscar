@@ -1,0 +1,301 @@
+% ============================================================================
+% Appendix A -- Interface specifications of the lane-detection IP cores.
+% Port tables moved here from chapters/ch4/RTL_implementation.tex so that the
+% implementation chapter keeps only the diagrams and the behavioural tables.
+% Labels are unchanged, so every \ref{} in Chapter 4 still resolves.
+% ============================================================================
+
+\chapter{Interface Specifications}
+\label{app:interfaces}
+
+This appendix collects the port list of every module described in
+Section~\ref{sec:fpga-impl}. Signal names are those of the SystemVerilog
+sources. Widths given as symbols are defined where the module is described.
+
+\section{Shared Streaming Blocks}
+\label{app:interfaces-shared}
+
+\begin{table}[H]
+    \centering
+    \caption{Skid buffer's interface.}
+    \label{tab:fpga-skid-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1    & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1    & Asynchronous reset, active low \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1               & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1               & Slave port can accept a beat \\
+        \texttt{s\_axis\_t*}     & In  & $W_{\text{bus}}$ & Payload group, listed below \\
+        \midrule
+        \texttt{m\_axis\_tvalid} & Out & 1               & A beat is held and offered \\
+        \texttt{m\_axis\_tready} & In  & 1               & Consumer accepts a beat \\
+        \texttt{m\_axis\_t*}     & Out & $W_{\text{bus}}$ & Payload group, listed below \\
+        \midrule
+        \texttt{*\_tdata}        & --- & $8B$ & Pixel or intermediate value \\
+        \texttt{*\_tstrb}        & --- & $B$  & Byte qualifier \\
+        \texttt{*\_tkeep}        & --- & $B$  & Byte qualifier \\
+        \texttt{*\_tlast}        & --- & 1    & End of frame \\
+        \texttt{*\_tid}          & --- & $i$  & Stream identifier \\
+        \texttt{*\_tdest}        & --- & $d$  & Routing destination \\
+        \texttt{*\_tuser}        & --- & $u$  & Sideband, used as defined per core \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Frame controller's interface.}
+    \label{tab:fpga-fc-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}         & In  & 1 & Pipeline clock \\
+        \texttt{aresetn}      & In  & 1 & Asynchronous reset, active low \\
+        \texttt{en}           & In  & 1 & Enable from the system \\
+        \midrule
+        \texttt{frame\_valid} & In  & 1                & Beat offered by the skid buffer \\
+        \texttt{frame\_ready} & Out & 1                & Controller accepts a beat \\
+        \texttt{frame\_data}  & In  & \texttt{DATA\_W} & Pixel value \\
+        \texttt{frame\_tlast} & In  & 1                & End-of-frame marker \\
+        \midrule
+        \texttt{push}         & Out & 1                & Advance the window by one pixel \\
+        \texttt{push\_data}   & Out & \texttt{DATA\_W} & Pixel forwarded to the window \\
+        \texttt{wr\_col}      & Out & $\lceil \log_2 W \rceil$ & Line-buffer write column \\
+        \texttt{rd\_col}      & Out & $\lceil \log_2 W \rceil$ & Line-buffer read column \\
+        \midrule
+        \texttt{win\_valid}   & Out & 1 & Centre pixel lies inside the frame \\
+        \texttt{win\_top}     & Out & 1 & Centre lies on the first image row \\
+        \texttt{win\_bot}     & Out & 1 & Centre lies on the last image row \\
+        \texttt{win\_left}    & Out & 1 & Centre lies on the first image column \\
+        \texttt{win\_right}   & Out & 1 & Centre lies on the last image column \\
+        \texttt{win\_sof}     & Out & 1 & Centre is the first pixel of the frame \\
+        \texttt{win\_eof}     & Out & 1 & Centre is the last pixel of the frame \\
+        \midrule
+        \texttt{frame\_err}   & Out & 1 & Sticky malformed-frame flag \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Line buffer's interface.}
+    \label{tab:fpga-lb-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}     & In  & 1 & Pipeline clock \\
+        \texttt{push\_en} & In  & 1 & Push enable from \texttt{frame\_ctrl} \\
+        \texttt{data\_in} & In  & \texttt{DATA\_W} & Incoming pixel on row $r$ \\
+        \texttt{wr\_col}  & In  & $\lceil \log_2 W \rceil$ & Write column index $x$ \\
+        \texttt{rd\_col}  & In  & $\lceil \log_2 W \rceil$ & Look-ahead read column index $(x+1) \bmod W$ \\
+        \midrule
+        \texttt{mid}      & Out & \texttt{DATA\_W} & Cached pixel on row $r-1$ (lower half) \\
+        \texttt{top}      & Out & \texttt{DATA\_W} & Cached pixel on row $r-2$ (upper half) \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Window's interface.}
+    \label{tab:fpga-win-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l c c >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}        & In  & 1 & Pipeline clock \\
+        \texttt{aresetn}     & In  & 1 & Asynchronous reset, active low (flags only) \\
+        \texttt{en}          & In  & 1 & Enable for output control flags \\
+        \texttt{push\_en}    & In  & 1 & Push enable from \texttt{frame\_ctrl} \\
+        \midrule
+        \texttt{top\_line}   & In  & \texttt{DATA\_W} & Row $r-2$ pixel from \texttt{line\_buffer} \\
+        \texttt{mid\_line}   & In  & \texttt{DATA\_W} & Row $r-1$ pixel from \texttt{line\_buffer} \\
+        \texttt{push\_data}  & In  & \texttt{DATA\_W} & Current row $r$ pixel \\
+        \midrule
+        \texttt{win\_valid}  & In  & 1 & Centre-pixel valid flag from \texttt{frame\_ctrl} \\
+        \texttt{win\_sof}    & In  & 1 & Start-of-frame flag aligned with centre \\
+        \texttt{win\_eof}    & In  & 1 & End-of-frame flag aligned with centre \\
+        \texttt{win\_top}    & In  & 1 & Centre pixel lies on the top row \\
+        \texttt{win\_bot}    & In  & 1 & Centre pixel lies on the bottom row \\
+        \texttt{win\_left}   & In  & 1 & Centre pixel lies on the left column \\
+        \texttt{win\_right}  & In  & 1 & Centre pixel lies on the right column \\
+        \midrule
+        \texttt{window}      & Out & $9 \times \texttt{DATA\_W}$ & Registered $3 \times 3$ packed window \\
+        \texttt{w\_valid}    & Out & 1 & Registered valid flag \\
+        \texttt{w\_sof}      & Out & 1 & Registered start-of-frame flag \\
+        \texttt{w\_eof}      & Out & 1 & Registered end-of-frame flag \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\section{Pipeline Stages}
+\label{app:interfaces-stages}
+
+\begin{table}[H]
+    \centering
+    \caption{Grayscale converter's interface.}
+    \label{tab:fpga-gray-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1  & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1  & Asynchronous reset, active low \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1  & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1  & Core can accept a beat \\
+        \texttt{s\_axis\_tdata}  & In  & 32 & Packed colour word $\{\text{pad}, R, B, G\}$ \\
+        \texttt{s\_axis\_tuser}  & In  & 1  & Start of frame \\
+        \texttt{s\_axis\_tlast}  & In  & 1  & End of frame \\
+        \midrule
+        \texttt{m\_axis\_tvalid} & Out & 1  & A luminance byte is offered \\
+        \texttt{m\_axis\_tready} & In  & 1  & Consumer accepts a beat \\
+        \texttt{m\_axis\_tdata}  & Out & 8  & Luminance sample \\
+        \texttt{m\_axis\_tuser}  & Out & 1  & Start of frame, aligned with its pixel \\
+        \texttt{m\_axis\_tlast}  & Out & 1  & End of frame, aligned with its pixel \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Sobel IP's interface.}
+    \label{tab:fpga-sobel-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1  & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1  & Asynchronous reset, active low \\
+        \texttt{sobel\_err}      & Out & 1  & Malformed-frame flag from the frame controller \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1  & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1  & Core can accept a beat \\
+        \texttt{s\_axis\_tdata}  & In  & 8  & Luminance sample \\
+        \texttt{s\_axis\_tlast}  & In  & 1  & End of frame \\
+        \midrule
+        \texttt{m\_axis\_tvalid} & Out & 1  & A result beat is offered \\
+        \texttt{m\_axis\_tready} & In  & 1  & Consumer accepts a beat \\
+        \texttt{m\_axis\_tdata}  & Out & 16 & $\{3'b000,\; \mathit{dir}[1{:}0],\; G[10{:}0]\}$ \\
+        \texttt{m\_axis\_tuser}  & Out & 1  & Start of frame, aligned with its pixel \\
+        \texttt{m\_axis\_tlast}  & Out & 1  & End of frame, aligned with its pixel \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{NMS and threshold IP's interface.}
+    \label{tab:fpga-nms-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1  & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1  & Asynchronous reset, active low \\
+        \texttt{nms\_err}        & Out & 1  & Malformed-frame flag from the frame controller \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1  & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1  & Both branches can accept a beat \\
+        \texttt{s\_axis\_tdata}  & In  & 16 & $\{3'b000,\; \mathit{dir}[1{:}0],\; G[10{:}0]\}$ \\
+        \texttt{s\_axis\_tlast}  & In  & 1  & End of frame \\
+        \midrule
+        \texttt{m\_axis\_tvalid} & Out & 1  & A result beat is offered \\
+        \texttt{m\_axis\_tready} & In  & 1  & Consumer accepts a beat \\
+        \texttt{m\_axis\_tdata}  & Out & 16 & $\{5'b00000,\; G[10{:}0]\}$ if retained, zero if suppressed \\
+        \texttt{m\_axis\_tuser}  & Out & 12 & $\{T_{\text{high}}[10{:}0],\; \mathrm{SOF}\}$ \\
+        \texttt{m\_axis\_tlast}  & Out & 1  & End of frame \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Double threshold and hysteresis IP's interface.}
+    \label{tab:fpga-hys-ports}
+    \small
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1  & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1  & Asynchronous reset, active low \\
+        \texttt{hys\_err}        & Out & 1  & Sticky malformed-frame flag from the frame controller \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1  & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1  & Core can accept a beat \\
+        \texttt{s\_axis\_tdata}  & In  & 16 & $\{5'b00000,\; G_{\text{NMS}}[10{:}0]\}$ \\
+        \texttt{s\_axis\_tuser}  & In  & 12 & $\{T_{\text{high}}[10{:}0],\; \mathrm{SOF}\}$ \\
+        \texttt{s\_axis\_tlast}  & In  & 1  & End of frame \\
+        \midrule
+        \texttt{m\_axis\_tvalid} & Out & 1  & A binary edge byte is offered \\
+        \texttt{m\_axis\_tready} & In  & 1  & Consumer accepts a beat \\
+        \texttt{m\_axis\_tdata}  & Out & 8  & $\{7'b0,\; \mathit{edge}\}$ \\
+        \texttt{m\_axis\_tuser}  & Out & 1  & Start of frame, aligned with its pixel \\
+        \texttt{m\_axis\_tlast}  & Out & 1  & End of frame, aligned with its pixel \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+    \centering
+    \caption{Hough IP's interface.}
+    \label{tab:fpga-hough-ports}
+    \small
+    \renewcommand{\arraystretch}{1.1}
+    \begin{tabularx}{\textwidth}{l l l >{\raggedright\arraybackslash}X}
+        \toprule
+        \textbf{Signal} & \textbf{Dir.} & \textbf{Bits} & \textbf{Description} \\
+        \midrule
+        \texttt{aclk}            & In  & 1  & Pipeline clock \\
+        \texttt{aresetn}         & In  & 1  & Asynchronous reset, active low \\
+        \texttt{irq}             & Out & 1  & Active-high level interrupt (\texttt{IE \&\& DONE}) \\
+        \midrule
+        \texttt{s\_axis\_tvalid} & In  & 1  & Upstream beat is offered \\
+        \texttt{s\_axis\_tready} & Out & 1  & Core accepts a beat (\textsc{ST\_VOTE} and \texttt{!fifo\_full}) \\
+        \texttt{s\_axis\_tdata}  & In  & 8  & Binary edge byte (bit \texttt{[0]} used; \texttt{[7:1]} unused) \\
+        \texttt{s\_axis\_tuser}  & In  & 1  & Start of frame \\
+        \texttt{s\_axis\_tlast}  & In  & 1  & End of frame \\
+        \midrule
+        \texttt{s\_axi\_awaddr}  & In  & 7  & AXI4-Lite write address (128-byte space) \\
+        \texttt{s\_axi\_awprot}  & In  & 3  & Write protection type (ignored) \\
+        \texttt{s\_axi\_awvalid} & In  & 1  & Write address valid \\
+        \texttt{s\_axi\_awready} & Out & 1  & Write address ready \\
+        \texttt{s\_axi\_wdata}   & In  & 32 & Write data \\
+        \texttt{s\_axi\_wstrb}   & In  & 4  & Byte write strobes \\
+        \texttt{s\_axi\_wvalid}  & In  & 1  & Write data valid \\
+        \texttt{s\_axi\_wready}  & Out & 1  & Write data ready \\
+        \texttt{s\_axi\_bresp}   & Out & 2  & Write response (always \texttt{OKAY}, \texttt{2'b00}) \\
+        \texttt{s\_axi\_bvalid}  & Out & 1  & Write response valid \\
+        \texttt{s\_axi\_bready}  & In  & 1  & Write response ready \\
+        \texttt{s\_axi\_araddr}  & In  & 7  & AXI4-Lite read address (128-byte space) \\
+        \texttt{s\_axi\_arprot}  & In  & 3  & Read protection type (ignored) \\
+        \texttt{s\_axi\_arvalid} & In  & 1  & Read address valid \\
+        \texttt{s\_axi\_arready} & Out & 1  & Read address ready \\
+        \texttt{s\_axi\_rdata}   & Out & 32 & Registered read data (zero on reserved offsets) \\
+        \texttt{s\_axi\_rresp}   & Out & 2  & Read response (always \texttt{OKAY}, \texttt{2'b00}) \\
+        \texttt{s\_axi\_rvalid}  & Out & 1  & Read data valid \\
+        \texttt{s\_axi\_rready}  & In  & 1  & Read data ready \\
+        \bottomrule
+    \end{tabularx}
+\end{table}

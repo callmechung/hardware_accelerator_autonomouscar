@@ -1,0 +1,34 @@
+{ "signal": [
+  { "name": "aclk", "wave": "p....|......" },
+  {},
+  ["input stream",
+    { "name": "s_axis_tlast",  "wave": "010..|......" },
+    { "name": "s_axis_tready", "wave": "1.0..|..1..." },
+    { "name": "pix_valid",     "wave": "1.0..|..1..." }
+  ],
+  {},
+  ["thr_histogram",
+    { "name": "stage",      "wave": "=.==.|=.=...",
+      "data": ["COUNT","DRAIN","SCAN","SCAN","COUNT"] },
+    { "name": "hist_ready", "wave": "1.0..|..1..." },
+    { "name": "scan_start", "wave": "0.10.|......" },
+    { "name": "bin_valid",  "wave": "0..1.|..0..." },
+    { "name": "bin_idx",    "wave": "xxx=.|=.x...",
+      "data": ["0","765"] }
+  ],
+  {},
+  ["thr_otsu",
+    { "name": "state",       "wave": "=..=.|=.=...",
+      "data": ["IDLE","FETCH","DONE","IDLE"] },
+    { "name": "t_high_next", "wave": "=....|..=...",
+      "data": ["T(k-1)","T(k)"] }
+  ],
+  {},
+  ["output stream",
+    { "name": "m_axis_tuser", "wave": "=....|..=...",
+      "data": ["{T(k-1), SOF}","{T(k), SOF}"] }
+  ]
+  ],
+  "head": { "text": "Frame boundary: the Otsu scan blocks the input", "tick": 0 },
+  "foot": { "text": "gap = 1514 + 39n cycles, n occupied bins" }
+}
